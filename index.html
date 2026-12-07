@@ -819,7 +819,7 @@
             </svg>
           </button>
 
-          <button class="icon-btn" id="infoBtn" title="局域网链接">
+          <button class="icon-btn" id="infoBtn" title="共享连接地址" aria-label="共享连接地址">
             <svg class="ico" viewBox="0 0 24 24">
               <path d="M10 13a5 5 0 007.54.54l2-2a5 5 0 00-7.07-7.07l-1.5 1.5"/>
               <path d="M14 11a5 5 0 00-7.54-.54l-2 2a5 5 0 007.07 7.07l1.5-1.5"/>
@@ -851,8 +851,8 @@
         <!-- Connection Info Popover -->
         <div class="info-popover" id="infoPopover">
           <div class="info-row">
-            <span class="info-val" id="winUrlVal">...</span>
-            <button class="mini-btn" id="copyWinUrlBtn" title="复制 Windows 链接">
+            <span class="info-val" id="winUrlVal">正在获取连接地址…</span>
+            <button class="mini-btn" id="copyWinUrlBtn" title="复制连接地址" aria-label="复制连接地址">
               <svg class="ico" viewBox="0 0 24 24">
                 <rect x="9" y="9" width="11" height="11" rx="2"/>
                 <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
@@ -966,6 +966,8 @@
     let searchQuery = "";
     let pinOnly = false;
     let pollTimer = null;
+    let refreshing = false;
+    let connectionReady = false;
     let winUrl = "";
     let mcpUrl = "";
 
@@ -1135,21 +1137,27 @@
     async function checkAuth() {
       try {
         const res = await fetch("/api/whoami", { headers: authHeaders() });
+        if (!res.ok) throw new Error("Connection failed");
         const data = await res.json();
-        liveDot.className = "live-dot online";
         const saved = localStorage.getItem(STORAGE_SENDER);
-        sender = saved || data.device || "Mac";
+        sender = saved || (isNativeWin ? "Windows" : isNativeMac ? "Mac" : data.device) || "Mac";
         document.querySelectorAll(".seg-btn").forEach(b => {
           b.classList.toggle("active", b.dataset.device === sender);
         });
         if (!data.auth_ok) {
+          connectionReady = false;
+          liveDot.className = "live-dot offline";
+          const wasLocked = lockOverlay.classList.contains("show");
           lockOverlay.classList.add("show");
-          setTimeout(() => passcodeInput.focus(), 60);
+          if (!wasLocked) setTimeout(() => passcodeInput.focus(), 60);
           return false;
         }
-        winUrl = data.windows_url || "";
+        connectionReady = true;
+        liveDot.className = "live-dot online";
+        winUrl = data.lan_ip === "127.0.0.1" ? "" : (data.windows_url || "");
         mcpUrl = data.mcp_url || "";
-        winUrlVal.textContent = winUrl;
+        winUrlVal.textContent = winUrl || "等待局域网连接";
+        document.getElementById("copyWinUrlBtn").disabled = !winUrl;
         mcpUrlVal.textContent = mcpUrl;
         lockOverlay.classList.remove("show");
         return true;
@@ -1304,9 +1312,12 @@
         else if (!reset && lastId > 0) p.set("since_id", String(lastId));
         const res = await fetch(`/api/messages?${p.toString()}`, { headers: authHeaders() });
         if (res.status === 401) {
+          connectionReady = false;
+          liveDot.className = "live-dot offline";
           lockOverlay.classList.add("show");
           return;
         }
+        if (!res.ok) throw new Error("Connection failed");
         liveDot.className = "live-dot online";
         const data = await res.json();
         const incoming = data.messages || [];
@@ -1404,9 +1415,21 @@
 
     function startPolling() {
       if (pollTimer) clearInterval(pollTimer);
-      pollTimer = setInterval(() => {
-        if (!searchQuery && document.visibilityState === "visible") fetchMessages(false);
-      }, 1500);
+      pollTimer = setInterval(refreshConnection, 1500);
+    }
+
+    async function refreshConnection() {
+      if (refreshing || document.visibilityState !== "visible") return;
+      refreshing = true;
+      try {
+        if (!connectionReady) {
+          if (await checkAuth()) await fetchMessages(true);
+        } else if (!searchQuery) {
+          await fetchMessages(false);
+        }
+      } finally {
+        refreshing = false;
+      }
     }
 
     // Bindings
@@ -1444,6 +1467,7 @@
       e.stopPropagation();
       const open = infoPopover.classList.toggle("show");
       infoBtn.classList.toggle("active", open);
+      if (open) checkAuth();
     };
     document.addEventListener("click", (e) => {
       if (!infoPopover.contains(e.target) && !infoBtn.contains(e.target)) {
@@ -1559,17 +1583,12 @@
       }
     });
 
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && boardKey && !searchQuery) fetchMessages(false);
-    });
+    document.addEventListener("visibilitychange", refreshConnection);
 
     (async () => {
       initKey();
-      const ok = await checkAuth();
-      if (ok) {
-        await fetchMessages(true);
-        startPolling();
-      }
+      await refreshConnection();
+      startPolling();
     })();
   </script>
 </body>

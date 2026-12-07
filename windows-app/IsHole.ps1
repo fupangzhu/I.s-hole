@@ -5,22 +5,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if ($Preview) {
-    $targetUrl = 'https://ishole-preview.test/?key=preview'
-} else {
-    $targetUrl = Get-Content -LiteralPath $ConfigPath -Encoding UTF8 |
-        ForEach-Object { $_.Trim() } |
-        Where-Object { $_.StartsWith('URL=') } |
-        ForEach-Object { $_.Substring(4).Trim() } |
-        Select-Object -Last 1
-}
-
-$boardUri = $null
-if (-not [Uri]::TryCreate($targetUrl, [UriKind]::Absolute, [ref]$boardUri) -or
-    $boardUri.Scheme -notin 'http', 'https') {
-    throw 'config.txt needs a valid HTTP or HTTPS URL= entry.'
-}
-
 $instanceName = if ($Preview) { 'GlassBoardWinPreview' } else { 'GlassBoardWin' }
 $showSignal = New-Object System.Threading.EventWaitHandle(
     $false, [System.Threading.EventResetMode]::AutoReset, "Local\${instanceName}Show"
@@ -35,6 +19,7 @@ if (-not $createdNew) {
 }
 
 try {
+    . (Join-Path $PSScriptRoot 'Connection.ps1')
     $webView = Join-Path $PSScriptRoot 'WebView2'
     $core = Join-Path $webView 'Microsoft.Web.WebView2.Core.dll'
     $winForms = Join-Path $webView 'Microsoft.Web.WebView2.WinForms.dll'
@@ -49,6 +34,23 @@ try {
     )
     [GlassBoardWinHost]::EnableDpiAwareness()
     [System.Windows.Forms.Application]::EnableVisualStyles()
+    $configure = $null
+    if ($Preview) {
+        $boardUri = [Uri]'https://ishole-preview.test/?key=preview'
+    } else {
+        try {
+            $connection = Read-BoardConnection $ConfigPath
+            $boardUri = switch ($connection.mode) {
+                'host' { Start-BoardServer }
+                'client' { ConvertTo-BoardUri $connection.address }
+            }
+        } catch {
+            Write-Warning $_.Exception.Message
+        }
+        if (-not $boardUri) { $boardUri = Open-BoardConnection $null }
+        if (-not $boardUri) { return }
+        $configure = [Func[Windows.Forms.IWin32Window, Uri]]{ param($owner) Open-BoardConnection $owner }
+    }
     $css = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GlassBoard.css'))
     $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GlassBoard.js'))
     $launcherIcon = Join-Path $PSScriptRoot 'IsHole.ico'
@@ -57,9 +59,10 @@ try {
         $previewPage = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\index.html'))
         $script += "`n" + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Preview.js'))
     }
-    $ctx = New-Object GlassBoardWinHost($boardUri, $css, $script, $showSignal, $launcherIcon, $previewPage)
+    $ctx = [GlassBoardWinHost]::new($boardUri, $css, $script, $showSignal, $launcherIcon, $previewPage, $configure)
     [System.Windows.Forms.Application]::Run($ctx)
 } finally {
+    if (Get-Command Stop-BoardServer -ErrorAction SilentlyContinue) { Stop-BoardServer }
     $mutex.ReleaseMutex()
     $mutex.Dispose()
     $showSignal.Dispose()

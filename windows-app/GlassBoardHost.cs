@@ -6,6 +6,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -13,7 +14,9 @@ using Microsoft.Web.WebView2.WinForms;
 public sealed class GlassBoardWinHost : ApplicationContext
 {
     private const string ProfileFolder = @"GlassBoard\WebView2Profile";
-    private readonly Uri boardUri;
+    private Uri boardUri;
+    private DateTime retryAfter = DateTime.MaxValue;
+    private string boardScriptId;
     private readonly GlassWindow window;
     private readonly WebView2 web;
     private readonly Label status;
@@ -45,22 +48,27 @@ public sealed class GlassBoardWinHost : ApplicationContext
     }
 
     public GlassBoardWinHost(Uri uri, string css, string script, EventWaitHandle showSignal,
-        string launcherIconPath, string previewPage)
+        string launcherIconPath, string previewPage, Func<IWin32Window, Uri> configure)
     {
-        var url = new UriBuilder(uri);
-        var query = System.Web.HttpUtility.ParseQueryString(url.Query);
-        query["native"] = "win";
-        url.Query = query.ToString();
-        boardUri = url.Uri;
+        boardUri = NativeBoardUri(uri);
         this.showSignal = showSignal;
         bool isPreview = !string.IsNullOrEmpty(previewPage);
         detached = isPreview;
 
-        icon = CreateGlassIcon();
         if (File.Exists(launcherIconPath))
+        {
+            icon = new Icon(launcherIconPath, SystemInformation.SmallIconSize);
             launcherIcon = new Icon(launcherIconPath, new Size(48, 48));
+        }
+        else
+        {
+            icon = CreateGlassIcon();
+        }
         window = new GlassWindow { Icon = launcherIcon ?? icon };
         if (isPreview) window.Text += " · 原生预览";
+        string frameCss = ":root{--glassboard-top-radius:" + GlassWindow.TopCornerRadius +
+            "px;--glassboard-top-rise:" + GlassWindow.TopCornerRise +
+            "px;--glassboard-bottom-radius:" + GlassWindow.BottomCornerRadius + "px;}\n" + css;
         status = new Label
         {
             Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
@@ -104,25 +112,20 @@ public sealed class GlassBoardWinHost : ApplicationContext
                 core.WebMessageReceived += ReceiveWindowCommand;
                 core.NavigationCompleted += delegate(object source, CoreWebView2NavigationCompletedEventArgs e)
                 {
+                    if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
                     if (e.IsSuccess)
                     {
+                        retryAfter = DateTime.MaxValue;
                         status.Hide();
                         window.Invalidate(true);
                         return;
                     }
-                    ShowStatus(e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled
-                        ? "页面加载已取消。请从托盘重新打开。"
-                        : isPreview ? "无法加载原生预览。点击重试。"
-                        : "连不到 I’s hole。确认 Mac 服务在线后，点击重试。", true);
+                    if (!isPreview) retryAfter = DateTime.UtcNow.AddSeconds(5);
+                    ShowStatus(isPreview ? "无法加载原生预览。点击重试。"
+                        : "主机暂时离线，正在自动重连。\n点击立即重试，或从托盘打开连接设置。", true);
                 };
-                string frameCss = ":root{--glassboard-top-radius:" + GlassWindow.TopCornerRadius +
-                    "px;--glassboard-top-rise:" + GlassWindow.TopCornerRise +
-                    "px;--glassboard-bottom-radius:" + GlassWindow.BottomCornerRadius + "px;}\n" + css;
-                await core.AddScriptToExecuteOnDocumentCreatedAsync(
-                    "(function(boardOrigin, glassCss, acrylic) {" + script + "\n})(" +
-                    JsString(boardUri.GetLeftPart(UriPartial.Authority)) + "," + JsString(frameCss) + "," +
-                    (window.HasAcrylic ? "true" : "false") + ");");
-                core.Navigate(boardUri.AbsoluteUri);
+                await InstallBoardScript(script, frameCss);
+                NavigateToBoard();
             }
             catch (Exception ex)
             {
@@ -136,9 +139,7 @@ public sealed class GlassBoardWinHost : ApplicationContext
         status.Click += delegate
         {
             if (status.Cursor != Cursors.Hand || web.CoreWebView2 == null) return;
-            status.Text = "正在连接 I’s hole…";
-            status.Cursor = Cursors.Default;
-            web.CoreWebView2.Navigate(boardUri.AbsoluteUri);
+            NavigateToBoard();
         };
 
         var menu = new ContextMenuStrip();
@@ -153,6 +154,21 @@ public sealed class GlassBoardWinHost : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         if (!isPreview)
         {
+            menu.Items.Add("连接设置…", null, async delegate
+            {
+                ShowBoard(false);
+                Uri next = configure(window);
+                if (next == null) return;
+                Uri previous = boardUri;
+                boardUri = NativeBoardUri(next);
+                try
+                {
+                    if (web.CoreWebView2 != null && !IsBoardOrigin(previous.AbsoluteUri))
+                        await InstallBoardScript(script, frameCss);
+                    NavigateToBoard();
+                }
+                catch (Exception ex) { ShowStatus(ex.Message, false); }
+            });
             menu.Items.Add("在浏览器打开", null, delegate
             {
                 var browserUri = new UriBuilder(boardUri);
@@ -178,6 +194,34 @@ public sealed class GlassBoardWinHost : ApplicationContext
         watchTimer.Tick += delegate { WatchWindow(); };
         watchTimer.Start();
         ShowBoard(true);
+    }
+
+    private async Task InstallBoardScript(string script, string frameCss)
+    {
+        var core = web.CoreWebView2;
+        string nextScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(
+            "(function(boardOrigin, glassCss, acrylic) {" + script + "\n})(" +
+            JsString(boardUri.GetLeftPart(UriPartial.Authority)) + "," + JsString(frameCss) + "," +
+            (window.HasAcrylic ? "true" : "false") + ");");
+        if (boardScriptId != null) core.RemoveScriptToExecuteOnDocumentCreated(boardScriptId);
+        boardScriptId = nextScriptId;
+    }
+
+    private static Uri NativeBoardUri(Uri uri)
+    {
+        var url = new UriBuilder(uri);
+        var query = System.Web.HttpUtility.ParseQueryString(url.Query);
+        query["native"] = "win";
+        url.Query = query.ToString();
+        return url.Uri;
+    }
+
+    private void NavigateToBoard()
+    {
+        retryAfter = DateTime.MaxValue;
+        if (web.CoreWebView2 == null) return;
+        ShowStatus("正在连接 I’s hole…", false);
+        web.CoreWebView2.Navigate(boardUri.AbsoluteUri);
     }
 
     private void ConfigurePreviewPage(CoreWebView2 core, CoreWebView2Environment environment, string html)
@@ -327,6 +371,7 @@ public sealed class GlassBoardWinHost : ApplicationContext
 
     private void WatchWindow()
     {
+        if (DateTime.UtcNow >= retryAfter) NavigateToBoard();
         if (showSignal.WaitOne(0)) ShowBoard(false);
         if (detached || alwaysOnTop || !window.Visible || (DateTime.UtcNow - shownAt).TotalMilliseconds <= 650) return;
         IntPtr foreground = GetForegroundWindow();

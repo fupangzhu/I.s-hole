@@ -11,6 +11,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var panel: GlassPanel!
     private var webView: WKWebView!
     private var backendProcess: Process?
+    private let connectionPreference = "boardConnection"
+    private var boardURL: URL?
+    private var boardNavigation: WKNavigation?
+    private var retry: DispatchWorkItem?
 
     private var isDetached = false
     private var isAlwaysOnTop = false
@@ -29,13 +33,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupEditMenu()
-        ensureBackendRunning()
         setupStatusBar()
         setupPanel()
-        loadBoardURL()
-        // Show immediately attached to status bar on launch
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.showAttached()
+            guard let self else { return }
+            if let setting = UserDefaults.standard.string(forKey: self.connectionPreference) {
+                self.applyConnection(setting)
+            } else if !self.readPasscode().isEmpty {
+                self.applyConnection("host")
+            } else {
+                self.menuConnectionSettings()
+            }
+            if self.boardURL != nil { self.showAttached() }
         }
     }
 
@@ -93,6 +102,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         proc.arguments = [serverScript.path]
         proc.currentDirectoryURL = projectDir
+        var environment = ProcessInfo.processInfo.environment
+        environment["PASTE_BOARD_HOST"] = "0.0.0.0"
+        environment["PASTE_BOARD_PORT"] = "8765"
+        environment.removeValue(forKey: "PASTE_BOARD_PASSCODE")
+        proc.environment = environment
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {
@@ -212,14 +226,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         panel.contentView = rootContainer
     }
 
-    private func loadBoardURL() {
-        let key = readPasscode()
-        let urlStr = key.isEmpty
-            ? "http://127.0.0.1:8765/?native=1"
-            : "http://127.0.0.1:8765/?native=1&key=\(key)"
-        if let url = URL(string: urlStr) {
-            webView.load(URLRequest(url: url))
+    private func parseAddress(_ input: String) -> URL? {
+        let address = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasScheme = address.contains("://")
+        guard var parts = URLComponents(string: hasScheme ? address : "http://\(address)"),
+              ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil else { return nil }
+        if !hasScheme && parts.port == nil { parts.port = 8765 }
+        return parts.url
+    }
+
+    private func applyConnection(_ setting: String) {
+        if setting == "host" {
+            ensureBackendRunning()
+            var parts = URLComponents(string: "http://127.0.0.1:8765/")!
+            let key = readPasscode()
+            if !key.isEmpty { parts.queryItems = [URLQueryItem(name: "key", value: key)] }
+            boardURL = parts.url
+        } else {
+            guard let url = parseAddress(setting) else { return }
+            if let process = backendProcess, process.isRunning { process.terminate() }
+            backendProcess = nil
+            boardURL = url
         }
+        UserDefaults.standard.set(setting, forKey: connectionPreference)
+        loadBoardURL()
+    }
+
+    private func loadBoardURL() {
+        retry?.cancel()
+        guard let boardURL, var parts = URLComponents(url: boardURL, resolvingAgainstBaseURL: false) else { return }
+        parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "native" } + [URLQueryItem(name: "native", value: "1")]
+        if let url = parts.url {
+            boardNavigation = webView.load(URLRequest(url: url, timeoutInterval: 8))
+        }
+    }
+
+    private func retryConnection(_ navigation: WKNavigation?) {
+        guard let navigation, navigation === boardNavigation else { return }
+        boardNavigation = nil
+        webView.loadHTMLString("""
+            <!doctype html><meta charset="utf-8"><style>body{font:16px system-ui;padding:32px;color:CanvasText;background:Canvas;color-scheme:light dark}</style>
+            <p>主机暂时离线，正在自动重连。</p><p>可从菜单栏的圆环图标打开连接设置。</p>
+            """, baseURL: nil)
+        let work = DispatchWorkItem { [weak self] in self?.loadBoardURL() }
+        retry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        retryConnection(navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        retryConnection(navigation)
     }
 
     private func syncNativeStateToJS() {
@@ -267,12 +327,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             action: #selector(menuOpenBrowser),
             keyEquivalent: ""
         )
+        let connectionItem = NSMenuItem(title: "连接设置…", action: #selector(menuConnectionSettings), keyEquivalent: "")
         let quitItem = NSMenuItem(
             title: "退出 I’s hole",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
-        [toggleItem, modeItem, pinItem, .separator(), browserItem, .separator(), quitItem].forEach {
+        [toggleItem, modeItem, pinItem, .separator(), connectionItem, browserItem, .separator(), quitItem].forEach {
             $0.target = $0.action == #selector(NSApplication.terminate(_:)) ? NSApp : self
             menu.addItem($0)
         }
@@ -300,11 +361,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     @objc private func menuOpenBrowser() {
-        let key = readPasscode()
-        let urlStr = key.isEmpty ? "http://127.0.0.1:8765/" : "http://127.0.0.1:8765/?key=\(key)"
-        if let url = URL(string: urlStr) {
-            NSWorkspace.shared.open(url)
+        if let boardURL { NSWorkspace.shared.open(boardURL) }
+    }
+
+    @objc private func menuConnectionSettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        let settings = NSAlert()
+        settings.messageText = "连接设置"
+        settings.informativeText = "由一台电脑保存共享内容，其他电脑填写它分享的连接地址。"
+        settings.addButton(withTitle: "作为主机")
+        settings.addButton(withTitle: "连接主机")
+        settings.addButton(withTitle: "取消")
+        switch settings.runModal() {
+        case .alertFirstButtonReturn:
+            applyConnection("host")
+        case .alertSecondButtonReturn:
+            let join = NSAlert()
+            join.messageText = "连接主机"
+            join.informativeText = "粘贴主机分享的连接地址。"
+            join.addButton(withTitle: "连接")
+            join.addButton(withTitle: "取消")
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+            field.placeholderString = "192.168.1.20:8765"
+            if let current = UserDefaults.standard.string(forKey: connectionPreference), current != "host" {
+                field.stringValue = current
+            }
+            join.accessoryView = field
+            join.window.initialFirstResponder = field
+            while join.runModal() == .alertFirstButtonReturn {
+                if let address = parseAddress(field.stringValue) {
+                    applyConnection(address.absoluteString)
+                    break
+                }
+                join.informativeText = "请输入有效的主机地址，例如 192.168.1.20:8765。"
+            }
+        default:
+            return
         }
+        if boardURL != nil { isDetached ? showDetached() : showAttached() }
     }
 
     private func attachedFrame() -> NSRect {
@@ -407,7 +501,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // JS -> Native bridge
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any],
+        let origin = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame, let boardURL,
+              origin.protocol == boardURL.scheme, origin.host.lowercased() == boardURL.host?.lowercased() else { return }
+        let expectedPort = boardURL.port ?? (boardURL.scheme == "https" ? 443 : 80)
+        guard origin.port == expectedPort || (origin.port == 0 && boardURL.port == nil),
+              let body = message.body as? [String: Any],
               let action = body["action"] as? String else { return }
         switch action {
         case "toggleMode":

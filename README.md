@@ -11,7 +11,7 @@ Mac 与 Windows 共用的局域网液态玻璃粘贴板：零外部依赖，支�
       <img src="docs/screenshots/architecture.svg" width="100%" alt="I’s hole 架构图：macOS 宿主与菜单栏应用、局域网 HTTP/MCP、Windows WebView2 客户端" />
       <br /><br />
       <ul>
-        <li><strong>单服务双端</strong>：Mac 运行 <code>server.py</code>（Python 3 标准库 + SQLite），Mac 与 Windows 渲染同一份 <code>index.html</code>。</li>
+        <li><strong>任一电脑可作为主机</strong>：Mac 或 Windows 运行 <code>server.py</code>（Python 3 标准库 + SQLite），其他设备通过连接地址加入同一剪贴板。</li>
         <li><strong>原生磨砂形态</strong>：Mac 吸附顶部状态栏 / 拖出独立窗；Windows 常驻右下角托盘 / <code>Alt+G</code> 呼出。</li>
         <li><strong>离线原生预览</strong>：Windows 下载解压后直接双击 <a href="windows-app/Preview.vbs"><code>windows-app/Preview.vbs</code></a>，无需启动 Mac 服务即可体验真实磨砂窗口。</li>
       </ul>
@@ -21,19 +21,23 @@ Mac 与 Windows 共用的局域网液态玻璃粘贴板：零外部依赖，支�
 
 ## 快速开始
 
-### Mac（服务端 + 菜单栏客户端）
+1. 让设备加入同一个局域网。在一台电脑上打开 I’s hole，选择 **作为主机**。主机需要 Python 3.9+，共享内容保存在主机上。
+2. 在剪贴板右上角打开 **共享连接地址**，复制含口令的完整链接。保持主机应用运行，窗口可收起到托盘或菜单栏。
+3. 其他电脑选择 **连接主机**，粘贴完整链接，以后会自动连接。只填 IP 时默认使用 `8765` 端口，首次访问会要求输入口令。浏览器也可直接打开完整链接。
+4. 要换主机，从 Windows 托盘或 Mac 菜单栏的圆环右键菜单打开 **连接设置**。Windows 主机如出现防火墙提示，允许 Python 在专用网络上通信。
+
+### Mac
 
 ```bash
-./start.sh                 # 启动服务（默认 :8765，终端打印 Mac / Windows / MCP 地址与 6 位口令）
 ./macos-app/build.sh       # 编译原生菜单栏应用（macOS 26+ 用原生 Liquid Glass，旧版自动磨砂）
 open "./I’s hole.app"      # 启动后常驻顶部状态栏圆环图标，点击弹出，拖顶栏可脱离为独立窗
 ```
 
 ### Windows（托盘磨砂客户端）
 
-1. 复制 [`windows-app/config.example.txt`](windows-app/config.example.txt) 为 `windows-app/config.txt`，填入 Mac 终端打印的 **Windows URL**。
-2. 双击 [`windows-app/IsHole.vbs`](windows-app/IsHole.vbs) 启动（排错用 `IsHole-Debug.bat`；运行 `Create-Shortcuts.ps1` 可创建圆环桌面/开始菜单快捷方式）。
-3. 依赖系统自带 Microsoft Edge WebView2 Runtime；Windows 11 自动启用原生亚克力磨砂与圆角。
+双击 [`windows-app/IsHole.vbs`](windows-app/IsHole.vbs) 启动。排错用 `IsHole-Debug.bat`，运行 `Create-Shortcuts.ps1` 可创建圆环桌面和开始菜单快捷方式。客户端需要 Microsoft Edge WebView2 Runtime；Windows 11 自动启用原生亚克力磨砂与圆角。
+
+也可以在主机上用 `python3 server.py` 或 `python server.py` 单独运行服务，默认监听 `8765` 并打印共享地址。
 
 ## 交互与快捷键
 

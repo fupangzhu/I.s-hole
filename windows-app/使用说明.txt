@@ -1,7 +1,8 @@
 I’s hole · Windows
 
-1. 把 config.example.txt 复制为 config.txt，填入 Mac 服务给出的 Windows URL。
-2. 双击 IsHole.vbs。需要查看启动输出时，双击 IsHole-Debug.bat。
-3. Alt+G 呼出或收起窗口。运行 Create-Shortcuts.ps1 可添加桌面和开始菜单入口，桌面快捷键为 Ctrl+Alt+G。
+1. 双击 IsHole.vbs。选择“作为主机”或“连接主机”。主机需要 Python 3.9+。
+2. 主机从剪贴板右上角复制共享连接地址。其他电脑连接同一局域网，粘贴完整地址即可加入。
+3. 从托盘图标的右键菜单打开“连接设置”可切换主机。Alt+G 呼出或收起窗口。
+4. 运行 Create-Shortcuts.ps1 可添加桌面和开始菜单入口，桌面快捷键为 Ctrl+Alt+G。需要查看启动输出时，双击 IsHole-Debug.bat。
 
 完整说明见仓库根目录的 README.md。

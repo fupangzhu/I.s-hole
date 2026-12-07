@@ -364,6 +364,7 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
                     "host": HOSTNAME,
                     "lan_ip": LAN_IP,
                     "port": PORT,
+                    "bind_host": HOST,
                 },
             )
             return
@@ -377,17 +378,20 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
 
         if path == "/api/whoami":
             ip = self.client_address[0]
+            interface_ip = self.connection.getsockname()[0]
+            host_ip = detect_lan_ip() if interface_ip == "127.0.0.1" else interface_ip
             auth_ok = self._check_board_auth(parsed)
             payload = {
                 "ip": ip,
                 "device": infer_device_label(ip),
-                "lan_ip": LAN_IP,
+                "lan_ip": host_ip,
                 "port": PORT,
                 "auth_ok": auth_ok,
             }
             if auth_ok:
-                payload["windows_url"] = f"http://{LAN_IP}:{PORT}/?key={PASSCODE}"
-                payload["mcp_url"] = f"http://{LAN_IP}:{PORT}/mcp"
+                origin = f"http://{host_ip}:{PORT}"
+                payload["windows_url"] = f"{origin}/?{urllib.parse.urlencode({'key': PASSCODE})}"
+                payload["mcp_url"] = f"{origin}/mcp"
             self._send_json(200, payload)
             return
 

@@ -909,7 +909,7 @@
           </button>
           <input id="fileInput" type="file" hidden />
           <textarea id="inputText" rows="1" placeholder="Paste..."></textarea>
-          <button class="send-btn" id="sendBtn" title="发送 (⌘↵ / Ctrl↵)">
+          <button class="send-btn" id="sendBtn" title="发送 (Enter · Shift+Enter 换行)">
             <svg class="ico" viewBox="0 0 24 24">
               <path d="M12 19V5M6 11l6-6 6 6"/>
             </svg>
@@ -1195,7 +1195,7 @@
             </div>
             <div class="empty-keys">
               <span class="kbd">⌘V</span>
-              <span class="kbd">⌘↵</span>
+              <span class="kbd">↵</span>
             </div>
           </div>`;
         return;
@@ -1477,7 +1477,7 @@
     sendBtn.onclick = sendText;
     inputText.addEventListener("input", autoGrow);
     inputText.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         sendText();
       }

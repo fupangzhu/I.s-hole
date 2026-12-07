@@ -318,8 +318,8 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
 
         if path == "/manifest.json":
             manifest = {
-                "name": "GlassBoard",
-                "short_name": "GlassBoard",
+                "name": "I’s hole",
+                "short_name": "I’s hole",
                 "start_url": "/",
                 "display": "standalone",
                 "background_color": "#0b0e16",
@@ -671,7 +671,7 @@ def main():
     init_db()
     server = ThreadingHTTPServer((HOST, PORT), PasteBoardHandler)
     print("=" * 60, flush=True)
-    print(f"  LAN Paste Board running!", flush=True)
+    print("  I’s hole is running.", flush=True)
     print(f"  Mac URL:     http://127.0.0.1:{PORT}/?key={PASSCODE}", flush=True)
     print(f"  Windows URL: http://{LAN_IP}:{PORT}/?key={PASSCODE}", flush=True)
     print(f"  MCP URL:     http://{LAN_IP}:{PORT}/mcp", flush=True)

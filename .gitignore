@@ -3,8 +3,11 @@ data/
 
 # Local private configs and built binaries
 windows-app/config.txt
+windows-app/config.local.txt
 GlassBoard.app/
+I’s hole.app/
 GlassBoard-Windows.zip
+*.lnk
 
 # System / Python artifacts
 .DS_Store

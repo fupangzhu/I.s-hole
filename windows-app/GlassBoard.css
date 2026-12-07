@@ -1,0 +1,97 @@
+html.glassboard-window,
+html.glassboard-window body {
+  background: transparent !important;
+  color-scheme: dark;
+}
+
+html.glassboard-window {
+  --text: #f4f5f6;
+  --text-secondary: #c3c6c9;
+  --text-muted: #a6aaaf;
+  --glass-card: rgba(255, 255, 255, .075);
+  --glass-card-me: rgba(255, 255, 255, .115);
+  --glass-card-hover: rgba(255, 255, 255, .14);
+  --glass-control: rgba(255, 255, 255, .08);
+  --glass-control-hover: rgba(255, 255, 255, .15);
+  --glass-border: rgba(255, 255, 255, .16);
+  --glass-highlight: rgba(255, 255, 255, .19);
+  --glassboard-fill: rgba(17, 18, 19, .09);
+  --glassboard-rim: rgba(255, 255, 255, .23);
+  --glassboard-specular: rgba(255, 255, 255, .82);
+  --glassboard-reflection: rgba(211, 221, 230, .46);
+}
+
+@media (prefers-color-scheme: light) {
+  html.glassboard-window.glassboard-acrylic {
+    color-scheme: light;
+    --text: #22262a;
+    --text-secondary: #474d53;
+    --text-muted: #5d646a;
+    --glass-card: rgba(255, 255, 255, .33);
+    --glass-card-me: rgba(255, 255, 255, .49);
+    --glass-card-hover: rgba(255, 255, 255, .53);
+    --glass-control: rgba(255, 255, 255, .35);
+    --glass-control-hover: rgba(255, 255, 255, .62);
+    --glass-border: rgba(51, 61, 69, .17);
+    --glass-highlight: rgba(255, 255, 255, .49);
+    --glassboard-fill: rgba(248, 249, 250, .07);
+    --glassboard-rim: rgba(88, 97, 104, .36);
+    --glassboard-specular: rgba(255, 255, 255, .98);
+    --glassboard-reflection: rgba(255, 255, 255, .63);
+  }
+}
+
+html.glassboard-window .ambient-bg {
+  display: none;
+}
+
+html.glassboard-window .stage {
+  padding: 0;
+  cursor: var(--glassboard-edge-cursor, auto);
+}
+
+html.glassboard-window .shell {
+  max-width: none;
+  height: 100%;
+  border-radius: var(--glassboard-top-radius) var(--glassboard-top-radius)
+    var(--glassboard-bottom-radius) var(--glassboard-bottom-radius) /
+    var(--glassboard-top-rise) var(--glassboard-top-rise)
+    var(--glassboard-bottom-radius) var(--glassboard-bottom-radius);
+  border: 0;
+  background: var(--glassboard-fill);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .14), inset 0 0 6px rgba(0, 0, 0, .12);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* The desktop compositor supplies the frost. This 1px mask adds the OMNI-style rim above it. */
+html.glassboard-window .shell::after {
+  content: "";
+  position: absolute;
+  inset: .5px;
+  z-index: 20;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 3% 0%, var(--glassboard-specular), transparent 49%),
+    radial-gradient(ellipse at 100% 100%, var(--glassboard-reflection), transparent 45%),
+    var(--glassboard-rim);
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
+html.glassboard-window .card,
+html.glassboard-window .dock,
+html.glassboard-window .seg-pill,
+html.glassboard-window .icon-btn {
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+
+html.glassboard-window .card-body.collapsible::after {
+  background: linear-gradient(transparent, var(--glass-card));
+}
+
+html.glassboard-window:not(.glassboard-detached) .drag-spacer {
+  cursor: inherit;
+}

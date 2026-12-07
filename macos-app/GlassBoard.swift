@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private let defaultSize = NSSize(width: 410, height: 600)
 
     private var projectDir: URL {
-        // GlassBoard.app sits directly inside lan-paste-board/
+        // The application bundle sits next to server.py.
         let bundleURL = Bundle.main.bundleURL
         if bundleURL.pathExtension == "app" {
             return bundleURL.deletingLastPathComponent()
@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let mainMenu = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Quit GlassBoard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit I’s hole", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
@@ -120,13 +120,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem.button {
-            if let img = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "GlassBoard") {
+            if let img = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "I’s hole") {
                 img.isTemplate = true
                 btn.image = img
             } else {
                 btn.title = "G"
             }
-            btn.toolTip = "GlassBoard"
+            btn.toolTip = "I’s hole"
             btn.target = self
             btn.action = #selector(handleStatusClick(_:))
             btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -258,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             keyEquivalent: ""
         )
         let quitItem = NSMenuItem(
-            title: "退出 GlassBoard",
+            title: "退出 I’s hole",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )

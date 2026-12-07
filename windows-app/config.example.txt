@@ -1,0 +1,2 @@
+# Copy this file to config.txt and replace with your Mac LAN IP & 6-digit passcode
+URL=http://<MAC_LAN_IP>:8765/?key=<PASSCODE>&native=win

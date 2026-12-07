@@ -1,0 +1,1575 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1020" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <title>GlassBoard</title>
+  <style>
+    :root {
+      --text: rgba(255, 255, 255, 0.94);
+      --text-secondary: rgba(255, 255, 255, 0.56);
+      --text-muted: rgba(255, 255, 255, 0.36);
+
+      --glass-shell: rgba(24, 28, 40, 0.56);
+      --glass-card: rgba(255, 255, 255, 0.085);
+      --glass-card-me: rgba(96, 165, 250, 0.14);
+      --glass-card-hover: rgba(255, 255, 255, 0.125);
+      --glass-control: rgba(255, 255, 255, 0.09);
+      --glass-control-hover: rgba(255, 255, 255, 0.17);
+      --glass-border: rgba(255, 255, 255, 0.16);
+      --glass-highlight: rgba(255, 255, 255, 0.34);
+      --glass-shadow: 0 24px 64px rgba(0, 0, 0, 0.42), 0 2px 10px rgba(0, 0, 0, 0.24);
+
+      --accent: #0a84ff;
+      --accent-glow: rgba(10, 132, 255, 0.48);
+      --mac: #30d158;
+      --win: #64d2ff;
+      --pin: #ffd60a;
+      --danger: #ff453a;
+
+      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", sans-serif;
+    }
+
+    /* Native macOS translucent mode: let NSGlassEffectView / NSVisualEffectView shine through */
+    html.native-mac,
+    html.native-mac body {
+      background: transparent !important;
+    }
+
+    html.native-mac .ambient-bg {
+      display: none;
+    }
+
+    html.native-mac .shell {
+      max-width: none;
+      height: 100vh;
+      margin: 0;
+      border-radius: 0;
+      border: none;
+      box-shadow: none;
+      background: rgba(20, 24, 34, 0.18);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+
+    @media (prefers-color-scheme: light) {
+      html.native-mac {
+        --text: rgba(18, 22, 32, 0.92);
+        --text-secondary: rgba(18, 22, 32, 0.56);
+        --text-muted: rgba(18, 22, 32, 0.38);
+        --glass-card: rgba(255, 255, 255, 0.46);
+        --glass-card-me: rgba(0, 122, 255, 0.13);
+        --glass-card-hover: rgba(255, 255, 255, 0.64);
+        --glass-control: rgba(255, 255, 255, 0.42);
+        --glass-control-hover: rgba(255, 255, 255, 0.68);
+        --glass-border: rgba(255, 255, 255, 0.58);
+        --glass-highlight: rgba(255, 255, 255, 0.85);
+        --accent: #007aff;
+        --mac: #248a3d;
+        --win: #0071e3;
+        --pin: #d97706;
+        --danger: #d70015;
+      }
+      html.native-mac .shell {
+        background: rgba(255, 255, 255, 0.12);
+      }
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      overflow: hidden;
+      font-family: var(--sans);
+      color: var(--text);
+      background: #070b14;
+      user-select: none;
+    }
+
+    /* Subtle liquid aurora wallpaper for browser / Windows standalone window */
+    .ambient-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      background: radial-gradient(circle at 18% 20%, #15254a 0%, #090e1c 48%, #05070e 100%);
+    }
+    .orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(90px);
+      opacity: 0.46;
+      animation: drift 20s ease-in-out infinite alternate;
+    }
+    .orb-1 {
+      width: 440px; height: 440px;
+      top: -110px; left: -80px;
+      background: radial-gradient(circle, #38bdf8, #3b82f6 65%, transparent);
+    }
+    .orb-2 {
+      width: 480px; height: 480px;
+      bottom: -140px; right: -90px;
+      background: radial-gradient(circle, #818cf8, #6366f1 65%, transparent);
+      animation-delay: -7s;
+    }
+    .orb-3 {
+      width: 340px; height: 340px;
+      top: 42%; left: 45%;
+      background: radial-gradient(circle, #2dd4bf, transparent 70%);
+      opacity: 0.24;
+      animation-delay: -13s;
+    }
+    @keyframes drift {
+      0% { transform: translate(0, 0) scale(1); }
+      100% { transform: translate(36px, -28px) scale(1.08); }
+    }
+
+    .stage {
+      position: relative;
+      z-index: 1;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+    html.native-mac .stage { padding: 0; }
+    @media (max-width: 680px) {
+      .stage { padding: 0; }
+    }
+
+    /* Main Liquid Glass Window Shell */
+    .shell {
+      position: relative;
+      width: 100%;
+      max-width: 560px;
+      height: min(86vh, 780px);
+      display: flex;
+      flex-direction: column;
+      border-radius: 28px;
+      background: var(--glass-shell);
+      backdrop-filter: blur(42px) saturate(190%);
+      -webkit-backdrop-filter: blur(42px) saturate(190%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+      overflow: hidden;
+    }
+
+    @media (max-width: 680px) {
+      .shell { max-width: none; height: 100vh; border-radius: 0; border: none; }
+    }
+
+    /* Top Glass Header Banner */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 14px 10px;
+      position: relative;
+      z-index: 10;
+    }
+
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .drag-spacer {
+      flex: 1;
+      height: 28px;
+      cursor: grab;
+    }
+    .drag-spacer:active { cursor: grabbing; }
+
+    /* Live pulse dot */
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      transition: background 0.3s, box-shadow 0.3s;
+      margin-left: 2px;
+      flex-shrink: 0;
+    }
+    .live-dot.online {
+      background: var(--mac);
+      box-shadow: 0 0 10px rgba(48, 209, 88, 0.85);
+    }
+    .live-dot.offline {
+      background: var(--danger);
+      box-shadow: 0 0 10px rgba(255, 69, 58, 0.75);
+    }
+
+    /* Segmented liquid glass device switcher */
+    .seg-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--glass-control);
+      border: 1px solid var(--glass-border);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      gap: 2px;
+    }
+    .seg-btn {
+      width: 30px;
+      height: 24px;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      padding: 0;
+    }
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.active {
+      background: var(--glass-control-hover);
+      color: var(--text);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18), inset 0 1px 0 var(--glass-highlight);
+    }
+    .seg-btn.active[data-device="Mac"] { color: var(--mac); }
+    .seg-btn.active[data-device="Windows"] { color: var(--win); }
+
+    /* Circular Glass Icon Buttons */
+    .icon-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 1px solid var(--glass-border);
+      background: var(--glass-control);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      transition: transform 0.16s ease, background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+    }
+    .icon-btn:hover {
+      background: var(--glass-control-hover);
+      color: var(--text);
+      transform: translateY(-0.5px);
+    }
+    .icon-btn:active { transform: scale(0.92); }
+    .icon-btn.active {
+      color: var(--accent);
+      border-color: rgba(10, 132, 255, 0.55);
+      background: rgba(10, 132, 255, 0.18);
+    }
+    .icon-btn.pin-active {
+      color: var(--pin);
+      border-color: rgba(255, 214, 10, 0.5);
+      background: rgba(255, 214, 10, 0.16);
+    }
+    .icon-btn.danger:hover {
+      color: var(--danger);
+      border-color: rgba(255, 69, 58, 0.45);
+    }
+    .native-only { display: none; }
+    html.native-mac .native-only,
+    html.native-win .native-only { display: inline-flex; }
+
+    svg.ico {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.85;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    /* Expandable Search Pill Banner */
+    .search-drawer {
+      max-height: 0;
+      opacity: 0;
+      overflow: hidden;
+      padding: 0 14px;
+      transition: max-height 0.24s ease, opacity 0.2s ease, padding 0.24s ease;
+    }
+    .search-drawer.open {
+      max-height: 52px;
+      opacity: 1;
+      padding: 0 14px 10px;
+    }
+    .search-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: var(--glass-control);
+      border: 1px solid var(--glass-border);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+    }
+    .search-pill input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      color: var(--text);
+      outline: none;
+      font-size: 13px;
+      font-family: var(--sans);
+    }
+    .search-pill input::placeholder { color: var(--text-muted); }
+
+    /* Compact Pinned Banner */
+    .pinned-banner {
+      display: none;
+      margin: 0 14px 8px;
+      padding: 7px 10px 7px 12px;
+      border-radius: 14px;
+      background: rgba(255, 214, 10, 0.11);
+      border: 1px solid rgba(255, 214, 10, 0.3);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      align-items: center;
+      gap: 8px;
+      color: var(--pin);
+    }
+    .pinned-banner.show { display: flex; }
+    .pinned-text {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12.5px;
+      color: var(--text);
+      opacity: 0.9;
+    }
+
+    /* Connection Info Glass Popover */
+    .info-popover {
+      position: absolute;
+      top: 52px;
+      right: 14px;
+      width: 288px;
+      padding: 12px;
+      border-radius: 18px;
+      background: rgba(20, 24, 36, 0.86);
+      backdrop-filter: blur(30px) saturate(180%);
+      -webkit-backdrop-filter: blur(30px) saturate(180%);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45), inset 0 1px 0 var(--glass-highlight);
+      z-index: 40;
+      display: none;
+      flex-direction: column;
+      gap: 9px;
+      color: #fff;
+    }
+    .info-popover.show { display: flex; }
+    .info-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .info-val {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: rgba(255, 255, 255, 0.86);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      user-select: text;
+    }
+
+    /* Message Stream */
+    .feed {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px 14px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      scroll-behavior: smooth;
+    }
+    .feed::-webkit-scrollbar { width: 5px; }
+    .feed::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+    }
+    .feed::-webkit-scrollbar-track { background: transparent; }
+
+    /* Minimal Icon-Only Empty State */
+    .empty-state {
+      margin: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      opacity: 0.6;
+    }
+    .empty-orb {
+      width: 58px;
+      height: 58px;
+      border-radius: 20px;
+      background: var(--glass-control);
+      border: 1px solid var(--glass-border);
+      box-shadow: inset 0 1px 0 var(--glass-highlight);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .empty-keys {
+      display: flex;
+      gap: 8px;
+    }
+    .kbd {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-family: var(--mono);
+      background: var(--glass-control);
+      border: 1px solid var(--glass-border);
+      color: var(--text-secondary);
+    }
+
+    /* Glass Message Card */
+    .card {
+      position: relative;
+      max-width: 90%;
+      padding: 10px 12px;
+      border-radius: 20px;
+      background: var(--glass-card);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      transition: background 0.18s ease, transform 0.18s ease;
+      animation: popIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(6px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .card:hover { background: var(--glass-card-hover); }
+    .card.me {
+      align-self: flex-end;
+      background: var(--glass-card-me);
+      border-color: rgba(100, 180, 255, 0.32);
+    }
+    .card.other { align-self: flex-start; }
+    .card.pinned { border-color: rgba(255, 214, 10, 0.45); }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .card-origin {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+    .origin-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .origin-icon.mac { color: var(--mac); }
+    .origin-icon.win { color: var(--win); }
+
+    .card-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      opacity: 0.72;
+      transition: opacity 0.15s ease;
+    }
+    .card:hover .card-actions { opacity: 1; }
+    .mini-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: all 0.15s ease;
+    }
+    .mini-btn:hover {
+      background: var(--glass-control-hover);
+      border-color: var(--glass-border);
+      color: var(--text);
+    }
+    .mini-btn.ok { color: var(--mac); background: rgba(48, 209, 88, 0.16); }
+    .mini-btn.pinned { color: var(--pin); }
+    .mini-btn.del:hover { color: var(--danger); }
+
+    .card-body {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 12.8px;
+      line-height: 1.52;
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+      color: var(--text);
+      max-height: 240px;
+      overflow: hidden;
+      position: relative;
+    }
+    .card-body.expanded { max-height: none; overflow: visible; }
+    .card-body.collapsible::after {
+      content: "";
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 36px;
+      background: linear-gradient(transparent, rgba(16, 20, 30, 0.55));
+      pointer-events: none;
+    }
+    .card-body.expanded::after { display: none; }
+
+    .expand-pill {
+      align-self: center;
+      width: 28px;
+      height: 18px;
+      border-radius: 999px;
+      border: 1px solid var(--glass-border);
+      background: var(--glass-control);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .expand-pill:hover { color: var(--text); background: var(--glass-control-hover); }
+
+    .media-img {
+      max-width: 100%;
+      max-height: 260px;
+      border-radius: 14px;
+      cursor: zoom-in;
+      display: block;
+      border: 1px solid var(--glass-border);
+      transition: transform 0.2s ease;
+    }
+    .media-img:hover { transform: scale(1.012); }
+
+    .file-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 11px;
+      border-radius: 14px;
+      background: var(--glass-control);
+      border: 1px solid var(--glass-border);
+      color: var(--text);
+      text-decoration: none;
+      font-size: 12px;
+      max-width: 100%;
+    }
+    .file-chip:hover { background: var(--glass-control-hover); }
+    .file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 220px;
+    }
+    .file-size { color: var(--text-secondary); font-size: 11px; flex-shrink: 0; }
+
+    /* Floating Bottom Liquid Glass Composer Dock */
+    .dock-wrap {
+      padding: 8px 14px 14px;
+    }
+    .dock {
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      padding: 7px 8px 7px 10px;
+      border-radius: 24px;
+      background: var(--glass-control);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16), inset 0 1px 0 var(--glass-highlight);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .dock:focus-within {
+      border-color: rgba(10, 132, 255, 0.58);
+      box-shadow: 0 8px 28px rgba(10, 132, 255, 0.16), inset 0 1px 0 var(--glass-highlight);
+    }
+
+    #inputText {
+      flex: 1;
+      min-height: 24px;
+      max-height: 140px;
+      border: none;
+      outline: none;
+      resize: none;
+      background: transparent;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.48;
+      padding: 4px 2px;
+      user-select: text;
+    }
+    #inputText::placeholder { color: var(--text-muted); font-family: var(--sans); }
+
+    .send-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      background: var(--glass-control);
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .send-btn.ready {
+      background: linear-gradient(180deg, #3b9cff 0%, #0a84ff 100%);
+      color: #fff;
+      box-shadow: 0 4px 16px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    }
+    .send-btn.ready:hover { transform: scale(1.05); }
+    .send-btn.ready:active { transform: scale(0.93); }
+
+    /* Drop overlay */
+    .drop-overlay {
+      position: absolute;
+      inset: 10px;
+      border-radius: 22px;
+      border: 2px dashed rgba(10, 132, 255, 0.72);
+      background: rgba(10, 132, 255, 0.14);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 60;
+      pointer-events: none;
+    }
+    .drop-overlay.show { display: flex; }
+
+    /* Lock / Auth Glass Modal */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(6, 10, 18, 0.58);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      padding: 20px;
+    }
+    .overlay.show { display: flex; }
+
+    .lock-card {
+      width: 280px;
+      padding: 24px 20px 20px;
+      border-radius: 26px;
+      background: rgba(24, 28, 42, 0.78);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+      color: #fff;
+    }
+    .lock-icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .lock-row {
+      display: flex;
+      gap: 8px;
+      width: 100%;
+    }
+    .lock-row input {
+      flex: 1;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 14px;
+      padding: 10px 12px;
+      color: #fff;
+      font-size: 16px;
+      letter-spacing: 5px;
+      text-align: center;
+      outline: none;
+    }
+    .lock-row input:focus { border-color: var(--accent); }
+    .lock-err {
+      height: 14px;
+      font-size: 11.5px;
+      color: var(--danger);
+    }
+
+    /* Image Lightbox */
+    .lightbox img {
+      max-width: 90vw;
+      max-height: 86vh;
+      border-radius: 18px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      cursor: zoom-out;
+    }
+
+    /* Minimal Floating Pill Toast */
+    .toast {
+      position: fixed;
+      top: 56px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(18, 22, 32, 0.84);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #fff;
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      z-index: 200;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="ambient-bg">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
+  <div class="stage">
+    <div class="shell" id="shell">
+      <div class="drop-overlay" id="dropOverlay">
+        <svg class="ico" style="width:42px;height:42px;color:#fff" viewBox="0 0 24 24">
+          <path d="M12 16V4m0 0l-4 4m4-4l4 4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+        </svg>
+      </div>
+
+      <!-- Minimal Glass Header Banner -->
+      <header class="topbar" id="topbar">
+        <div class="topbar-left">
+          <span class="live-dot" id="liveDot" title="状态"></span>
+          <div class="seg-pill" title="发送身份">
+            <button class="seg-btn" data-device="Mac" title="Mac">
+              <svg class="ico" viewBox="0 0 24 24">
+                <rect x="3" y="4" width="18" height="12" rx="2"/>
+                <path d="M2 20h20"/>
+              </svg>
+            </button>
+            <button class="seg-btn" data-device="Windows" title="Windows">
+              <svg class="ico" viewBox="0 0 24 24">
+                <rect x="3" y="3" width="7.5" height="7.5" rx="1.2"/>
+                <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.2"/>
+                <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.2"/>
+                <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.2"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="drag-spacer" id="dragArea"></div>
+
+        <div class="topbar-right">
+          <button class="icon-btn" id="searchToggle" title="搜索">
+            <svg class="ico" viewBox="0 0 24 24">
+              <circle cx="11" cy="11" r="7"/>
+              <path d="M20 20l-3.5-3.5"/>
+            </svg>
+          </button>
+
+          <button class="icon-btn" id="pinFilterBtn" title="仅看置顶">
+            <svg class="ico" viewBox="0 0 24 24">
+              <path d="M12 17v5M9 4h6l1 6 3 2v2H5v-2l3-2 1-6z"/>
+            </svg>
+          </button>
+
+          <button class="icon-btn" id="infoBtn" title="局域网链接">
+            <svg class="ico" viewBox="0 0 24 24">
+              <path d="M10 13a5 5 0 007.54.54l2-2a5 5 0 00-7.07-7.07l-1.5 1.5"/>
+              <path d="M14 11a5 5 0 00-7.54-.54l-2 2a5 5 0 007.07 7.07l1.5-1.5"/>
+            </svg>
+          </button>
+
+          <button class="icon-btn danger" id="clearBtn" title="清空非置顶">
+            <svg class="ico" viewBox="0 0 24 24">
+              <path d="M3 6h18M8 6V4h8v2M6 6l1 14a2 2 0 002 2h6a2 2 0 002-2l1-14"/>
+            </svg>
+          </button>
+
+          <!-- Native macOS window mode controls -->
+          <button class="icon-btn native-only" id="floatToggleBtn" title="悬浮置顶">
+            <svg class="ico" viewBox="0 0 24 24">
+              <rect x="4" y="4" width="16" height="16" rx="4"/>
+              <rect x="9" y="9" width="6" height="6" rx="1.5" fill="currentColor" stroke="none"/>
+            </svg>
+          </button>
+
+          <button class="icon-btn native-only" id="modeToggleBtn" title="切换状态栏吸附 / 独立窗口">
+            <svg class="ico" id="modeToggleIcon" viewBox="0 0 24 24">
+              <rect x="3" y="4" width="18" height="16" rx="3"/>
+              <path d="M9 15l6-6M11 9h4v4"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Connection Info Popover -->
+        <div class="info-popover" id="infoPopover">
+          <div class="info-row">
+            <span class="info-val" id="winUrlVal">...</span>
+            <button class="mini-btn" id="copyWinUrlBtn" title="复制 Windows 链接">
+              <svg class="ico" viewBox="0 0 24 24">
+                <rect x="9" y="9" width="11" height="11" rx="2"/>
+                <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+              </svg>
+            </button>
+          </div>
+          <div class="info-row">
+            <span class="info-val" id="mcpUrlVal">...</span>
+            <button class="mini-btn" id="copyMcpUrlBtn" title="复制 MCP 地址">
+              <svg class="ico" viewBox="0 0 24 24">
+                <rect x="9" y="9" width="11" height="11" rx="2"/>
+                <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Collapsible Search Banner -->
+      <div class="search-drawer" id="searchDrawer">
+        <div class="search-pill">
+          <svg class="ico" style="color:var(--text-muted)" viewBox="0 0 24 24">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="M20 20l-3.5-3.5"/>
+          </svg>
+          <input id="searchInput" type="search" placeholder="Search..." autocomplete="off" />
+        </div>
+      </div>
+
+      <!-- Minimal Pinned Banner -->
+      <div class="pinned-banner" id="pinnedBanner">
+        <svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24">
+          <path d="M12 17v5M9 4h6l1 6 3 2v2H5v-2l3-2 1-6z"/>
+        </svg>
+        <div class="pinned-text" id="pinnedText"></div>
+        <button class="mini-btn" id="pinnedCopyBtn" title="复制">
+          <svg class="ico" viewBox="0 0 24 24">
+            <rect x="9" y="9" width="11" height="11" rx="2"/>
+            <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Feed -->
+      <main class="feed" id="feed"></main>
+
+      <!-- Floating Composer Dock -->
+      <div class="dock-wrap">
+        <div class="dock">
+          <button class="icon-btn" id="fileBtn" style="width:34px;height:34px;border:none;background:transparent" title="文件 / 截图">
+            <svg class="ico" viewBox="0 0 24 24">
+              <path d="M21.44 11.05l-8.49 8.49a5.5 5.5 0 01-7.78-7.78l8.49-8.49a3.5 3.5 0 014.95 4.95l-8.49 8.49a1.5 1.5 0 01-2.12-2.12l7.78-7.78"/>
+            </svg>
+          </button>
+          <input id="fileInput" type="file" hidden />
+          <textarea id="inputText" rows="1" placeholder="Paste..."></textarea>
+          <button class="send-btn" id="sendBtn" title="发送 (⌘↵ / Ctrl↵)">
+            <svg class="ico" viewBox="0 0 24 24">
+              <path d="M12 19V5M6 11l6-6 6 6"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lock Overlay -->
+  <div class="overlay" id="lockOverlay">
+    <div class="lock-card">
+      <div class="lock-icon">
+        <svg class="ico" style="width:22px;height:22px" viewBox="0 0 24 24">
+          <rect x="4" y="11" width="16" height="10" rx="3"/>
+          <path d="M8 11V7a4 4 0 018 0v4"/>
+        </svg>
+      </div>
+      <div class="lock-row">
+        <input id="passcodeInput" type="password" inputmode="numeric" maxlength="16" placeholder="••••••" autocomplete="off" />
+        <button class="send-btn ready" id="unlockBtn" style="width:42px;height:42px">
+          <svg class="ico" viewBox="0 0 24 24">
+            <path d="M5 12h14M13 6l6 6-6 6"/>
+          </svg>
+        </button>
+      </div>
+      <div class="lock-err" id="lockErr"></div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div class="overlay lightbox" id="lightbox">
+    <img id="lightboxImg" src="" alt="" />
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const urlParams = new URLSearchParams(window.location.search);
+    const nativeParam = urlParams.get("native") || "";
+    const isNativeMac = nativeParam === "1" || nativeParam === "mac" || !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp);
+    const isNativeWin = nativeParam === "win";
+    const winBridgeBase = "http://127.0.0.1:18765";
+    if (isNativeMac) document.documentElement.classList.add("native-mac");
+    if (isNativeWin) document.documentElement.classList.add("native-win");
+
+    const STORAGE_KEY = "glassboard_key";
+    const STORAGE_SENDER = "glassboard_sender";
+
+    let boardKey = "";
+    let sender = "Mac";
+    let allMessages = [];
+    let lastId = 0;
+    let searchQuery = "";
+    let pinOnly = false;
+    let pollTimer = null;
+    let winUrl = "";
+    let mcpUrl = "";
+
+    const liveDot = document.getElementById("liveDot");
+    const feed = document.getElementById("feed");
+    const inputText = document.getElementById("inputText");
+    const sendBtn = document.getElementById("sendBtn");
+    const fileBtn = document.getElementById("fileBtn");
+    const fileInput = document.getElementById("fileInput");
+    const searchToggle = document.getElementById("searchToggle");
+    const searchDrawer = document.getElementById("searchDrawer");
+    const searchInput = document.getElementById("searchInput");
+    const pinFilterBtn = document.getElementById("pinFilterBtn");
+    const pinnedBanner = document.getElementById("pinnedBanner");
+    const pinnedText = document.getElementById("pinnedText");
+    const pinnedCopyBtn = document.getElementById("pinnedCopyBtn");
+    const infoBtn = document.getElementById("infoBtn");
+    const infoPopover = document.getElementById("infoPopover");
+    const winUrlVal = document.getElementById("winUrlVal");
+    const mcpUrlVal = document.getElementById("mcpUrlVal");
+    const lockOverlay = document.getElementById("lockOverlay");
+    const passcodeInput = document.getElementById("passcodeInput");
+    const lockErr = document.getElementById("lockErr");
+    const lightbox = document.getElementById("lightbox");
+    const lightboxImg = document.getElementById("lightboxImg");
+    const dropOverlay = document.getElementById("dropOverlay");
+    const toastEl = document.getElementById("toast");
+
+    const SVG_COPY = '<svg class="ico" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>';
+    const SVG_CHECK = '<svg class="ico" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>';
+    const SVG_PIN = '<svg class="ico" viewBox="0 0 24 24"><path d="M12 17v5M9 4h6l1 6 3 2v2H5v-2l3-2 1-6z"/></svg>';
+    const SVG_TRASH = '<svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14a2 2 0 002 2h6a2 2 0 002-2l1-14"/></svg>';
+    const SVG_MAC = '<svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>';
+    const SVG_WIN = '<svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.2"/></svg>';
+    const SVG_CHEVRON = '<svg class="ico" style="width:12px;height:12px" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
+
+    function postNative(action, payload = {}) {
+      if (isNativeMac && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp) {
+        window.webkit.messageHandlers.nativeApp.postMessage(Object.assign({ action }, payload));
+        return;
+      }
+      if (isNativeWin && (action === "toggleMode" || action === "toggleFloat")) {
+        fetch(`${winBridgeBase}/cmd?action=${encodeURIComponent(action)}`, { method: "POST" })
+          .then(r => r.json())
+          .then(state => window.setNativeState(state))
+          .catch(() => {});
+      }
+    }
+
+    if (isNativeWin) {
+      fetch(`${winBridgeBase}/state`)
+        .then(r => r.json())
+        .then(state => window.setNativeState(state))
+        .catch(() => {});
+      setInterval(() => {
+        if (document.visibilityState === "visible") {
+          fetch(`${winBridgeBase}/state`).then(r => r.json()).then(s => window.setNativeState(s)).catch(() => {});
+        }
+      }, 2500);
+    }
+
+    // Called by Swift to sync native window state icons
+    window.setNativeState = function(state) {
+      const modeBtn = document.getElementById("modeToggleBtn");
+      const modeIcon = document.getElementById("modeToggleIcon");
+      const floatBtn = document.getElementById("floatToggleBtn");
+      if (state.detached) {
+        modeBtn.classList.add("active");
+        modeBtn.title = "吸附回状态栏";
+        modeIcon.innerHTML = '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 9l-6 6M9 11v4h4"/>';
+      } else {
+        modeBtn.classList.remove("active");
+        modeBtn.title = "弹出为独立窗口";
+        modeIcon.innerHTML = '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 15l6-6M11 9h4v4"/>';
+      }
+      if (state.alwaysOnTop) {
+        floatBtn.classList.add("pin-active");
+      } else {
+        floatBtn.classList.remove("pin-active");
+      }
+    };
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("show");
+      clearTimeout(toastEl._t);
+      toastEl._t = setTimeout(() => toastEl.classList.remove("show"), 1400);
+    }
+
+    async function copyText(text, btn) {
+      let ok = false;
+      if (isNativeMac) {
+        postNative("copy", { text });
+        ok = true;
+      }
+      if (!ok && navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        } catch (_) {}
+      }
+      if (!ok) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "-9999px";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+        document.body.removeChild(ta);
+      }
+      if (ok) {
+        showToast("Copied");
+        if (btn) {
+          const orig = btn.innerHTML;
+          btn.innerHTML = SVG_CHECK;
+          btn.classList.add("ok");
+          setTimeout(() => {
+            btn.innerHTML = orig;
+            btn.classList.remove("ok");
+          }, 1200);
+        }
+      }
+    }
+
+    function formatTime(ts) {
+      if (!ts) return "";
+      const parts = ts.split(" ");
+      return parts[1] ? parts[1].slice(0, 5) : ts;
+    }
+
+    function formatSize(bytes) {
+      if (!bytes) return "";
+      if (bytes < 1024) return bytes + "B";
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + "KB";
+      return (bytes / (1024 * 1024)).toFixed(1) + "MB";
+    }
+
+    function authHeaders(extra = {}) {
+      return Object.assign({ "X-Board-Key": boardKey }, extra);
+    }
+
+    function setSender(val) {
+      sender = val;
+      localStorage.setItem(STORAGE_SENDER, val);
+      document.querySelectorAll(".seg-btn").forEach(b => {
+        b.classList.toggle("active", b.dataset.device === val);
+      });
+      renderFeed();
+    }
+
+    function initKey() {
+      const k = (urlParams.get("key") || "").trim();
+      if (k) {
+        boardKey = k;
+        localStorage.setItem(STORAGE_KEY, k);
+        urlParams.delete("key");
+        const clean = window.location.pathname + (urlParams.toString() ? "?" + urlParams.toString() : "");
+        window.history.replaceState({}, "", clean);
+      } else {
+        boardKey = localStorage.getItem(STORAGE_KEY) || "";
+      }
+    }
+
+    async function checkAuth() {
+      try {
+        const res = await fetch("/api/whoami", { headers: authHeaders() });
+        const data = await res.json();
+        liveDot.className = "live-dot online";
+        const saved = localStorage.getItem(STORAGE_SENDER);
+        sender = saved || data.device || "Mac";
+        document.querySelectorAll(".seg-btn").forEach(b => {
+          b.classList.toggle("active", b.dataset.device === sender);
+        });
+        if (!data.auth_ok) {
+          lockOverlay.classList.add("show");
+          setTimeout(() => passcodeInput.focus(), 60);
+          return false;
+        }
+        winUrl = data.windows_url || "";
+        mcpUrl = data.mcp_url || "";
+        winUrlVal.textContent = winUrl;
+        mcpUrlVal.textContent = mcpUrl;
+        lockOverlay.classList.remove("show");
+        return true;
+      } catch (_) {
+        liveDot.className = "live-dot offline";
+        return false;
+      }
+    }
+
+    function isNearBottom() {
+      return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
+    }
+
+    function scrollBottom() {
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function renderPinnedBanner() {
+      const pinned = allMessages.filter(m => m.pinned);
+      if (!pinned.length || pinOnly) {
+        pinnedBanner.classList.remove("show");
+        return;
+      }
+      const latest = pinned[pinned.length - 1];
+      pinnedText.textContent = (latest.content || latest.file_name || "").replace(/\s+/g, " ");
+      pinnedCopyBtn.onclick = () => copyText(latest.content || latest.file_name || "", pinnedCopyBtn);
+      pinnedBanner.classList.add("show");
+    }
+
+    function renderFeed() {
+      const stick = isNearBottom();
+      renderPinnedBanner();
+
+      const items = pinOnly ? allMessages.filter(m => m.pinned) : allMessages;
+      if (!items.length) {
+        feed.innerHTML = `
+          <div class="empty-state">
+            <div class="empty-orb">
+              <svg class="ico" style="width:24px;height:24px" viewBox="0 0 24 24">
+                <rect x="8" y="4" width="12" height="16" rx="3"/>
+                <path d="M16 4V3a1 1 0 00-1-1H5a2 2 0 00-2 2v12a2 2 0 002 2h3"/>
+              </svg>
+            </div>
+            <div class="empty-keys">
+              <span class="kbd">⌘V</span>
+              <span class="kbd">⌘↵</span>
+            </div>
+          </div>`;
+        return;
+      }
+
+      feed.innerHTML = "";
+      for (const m of items) {
+        const card = document.createElement("div");
+        const isMe = m.sender === sender;
+        card.className = `card ${isMe ? "me" : "other"} ${m.pinned ? "pinned" : ""}`;
+
+        const head = document.createElement("div");
+        head.className = "card-head";
+
+        const origin = document.createElement("div");
+        origin.className = "card-origin";
+        const isMac = (m.sender || "").toLowerCase().includes("mac");
+        origin.innerHTML = `<span class="origin-icon ${isMac ? "mac" : "win"}">${isMac ? SVG_MAC : SVG_WIN}</span><span>${formatTime(m.created_at)}</span>`;
+
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+
+        if (m.content) {
+          const copyBtn = document.createElement("button");
+          copyBtn.className = "mini-btn";
+          copyBtn.title = "复制";
+          copyBtn.innerHTML = SVG_COPY;
+          copyBtn.onclick = () => copyText(m.content, copyBtn);
+          actions.appendChild(copyBtn);
+        }
+
+        const pinBtn = document.createElement("button");
+        pinBtn.className = `mini-btn ${m.pinned ? "pinned" : ""}`;
+        pinBtn.title = m.pinned ? "取消置顶" : "置顶";
+        pinBtn.innerHTML = SVG_PIN;
+        pinBtn.onclick = () => togglePin(m.id);
+        actions.appendChild(pinBtn);
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "mini-btn del";
+        delBtn.title = "删除";
+        delBtn.innerHTML = SVG_TRASH;
+        delBtn.onclick = () => deleteMsg(m.id);
+        actions.appendChild(delBtn);
+
+        head.appendChild(origin);
+        head.appendChild(actions);
+        card.appendChild(head);
+
+        if (m.content) {
+          const pre = document.createElement("pre");
+          const isLong = m.content.length > 420 || m.content.split("\n").length > 10;
+          pre.className = `card-body ${isLong ? "collapsible" : ""}`;
+          pre.textContent = m.content;
+          card.appendChild(pre);
+
+          if (isLong) {
+            const expBtn = document.createElement("button");
+            expBtn.className = "expand-pill";
+            expBtn.innerHTML = SVG_CHEVRON;
+            expBtn.onclick = () => {
+              const exp = pre.classList.toggle("expanded");
+              expBtn.style.transform = exp ? "rotate(180deg)" : "";
+            };
+            card.appendChild(expBtn);
+          }
+        }
+
+        if (m.file_url) {
+          const url = `${m.file_url}?key=${encodeURIComponent(boardKey)}`;
+          if (m.is_image) {
+            const img = document.createElement("img");
+            img.className = "media-img";
+            img.src = url;
+            img.onclick = () => {
+              lightboxImg.src = url;
+              lightbox.classList.add("show");
+            };
+            card.appendChild(img);
+          } else {
+            const a = document.createElement("a");
+            a.className = "file-chip";
+            a.href = `${m.file_url}?key=${encodeURIComponent(boardKey)}&download=1`;
+            a.download = m.file_name || "file";
+            a.innerHTML = `
+              <svg class="ico" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/></svg>
+              <span class="file-name"></span>
+              <span class="file-size">${formatSize(m.file_size)}</span>`;
+            a.querySelector(".file-name").textContent = m.file_name || "file";
+            card.appendChild(a);
+          }
+        }
+
+        feed.appendChild(card);
+      }
+
+      if (stick) scrollBottom();
+    }
+
+    async function fetchMessages(reset = false) {
+      if (!boardKey) return;
+      try {
+        const p = new URLSearchParams();
+        if (searchQuery) p.set("q", searchQuery);
+        else if (!reset && lastId > 0) p.set("since_id", String(lastId));
+        const res = await fetch(`/api/messages?${p.toString()}`, { headers: authHeaders() });
+        if (res.status === 401) {
+          lockOverlay.classList.add("show");
+          return;
+        }
+        liveDot.className = "live-dot online";
+        const data = await res.json();
+        const incoming = data.messages || [];
+
+        if (reset || searchQuery) {
+          allMessages = incoming;
+          lastId = allMessages.length ? allMessages[allMessages.length - 1].id : 0;
+          renderFeed();
+          scrollBottom();
+        } else if (incoming.length) {
+          const seen = new Set(allMessages.map(x => x.id));
+          let changed = false;
+          for (const m of incoming) {
+            if (!seen.has(m.id)) {
+              allMessages.push(m);
+              changed = true;
+            }
+          }
+          lastId = allMessages.length ? allMessages[allMessages.length - 1].id : lastId;
+          if (changed) {
+            renderFeed();
+            scrollBottom();
+          }
+        }
+      } catch (_) {
+        liveDot.className = "live-dot offline";
+      }
+    }
+
+    function autoGrow() {
+      inputText.style.height = "auto";
+      inputText.style.height = Math.min(inputText.scrollHeight, 140) + "px";
+      sendBtn.classList.toggle("ready", inputText.value.trim().length > 0);
+    }
+
+    async function sendText() {
+      const content = inputText.value;
+      if (!content.trim()) return;
+      sendBtn.disabled = true;
+      try {
+        const res = await fetch("/api/messages", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ content, sender }),
+        });
+        if (res.ok) {
+          inputText.value = "";
+          autoGrow();
+          await fetchMessages(false);
+          scrollBottom();
+        }
+      } finally {
+        sendBtn.disabled = false;
+        inputText.focus();
+      }
+    }
+
+    async function uploadFile(file, caption = "") {
+      if (!file) return;
+      if (file.size > 20 * 1024 * 1024) {
+        showToast("> 20MB");
+        return;
+      }
+      showToast("Uploading...");
+      const res = await fetch("/api/upload", {
+        method: "POST",
+        headers: authHeaders({
+          "Content-Type": "application/octet-stream",
+          "X-File-Name": encodeURIComponent(file.name || "pasted.png"),
+          "X-File-Mime": file.type || "application/octet-stream",
+          "X-Sender": encodeURIComponent(sender),
+          "X-Caption": encodeURIComponent(caption),
+        }),
+        body: file,
+      });
+      if (res.ok) {
+        showToast("Sent");
+        await fetchMessages(false);
+        scrollBottom();
+      }
+    }
+
+    async function togglePin(id) {
+      const res = await fetch(`/api/messages/${id}/pin`, { method: "PATCH", headers: authHeaders() });
+      if (res.ok) await fetchMessages(true);
+    }
+
+    async function deleteMsg(id) {
+      const res = await fetch(`/api/messages/${id}`, { method: "DELETE", headers: authHeaders() });
+      if (res.ok) {
+        allMessages = allMessages.filter(m => m.id !== id);
+        renderFeed();
+      }
+    }
+
+    function startPolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(() => {
+        if (!searchQuery && document.visibilityState === "visible") fetchMessages(false);
+      }, 1500);
+    }
+
+    // Bindings
+    document.querySelectorAll(".seg-btn").forEach(btn => {
+      btn.onclick = () => setSender(btn.dataset.device);
+    });
+
+    searchToggle.onclick = () => {
+      const open = searchDrawer.classList.toggle("open");
+      searchToggle.classList.toggle("active", open);
+      if (open) searchInput.focus();
+      else if (searchQuery) {
+        searchInput.value = "";
+        searchQuery = "";
+        fetchMessages(true);
+      }
+    };
+
+    let sTimer = null;
+    searchInput.addEventListener("input", () => {
+      clearTimeout(sTimer);
+      sTimer = setTimeout(() => {
+        searchQuery = searchInput.value.trim();
+        fetchMessages(true);
+      }, 220);
+    });
+
+    pinFilterBtn.onclick = () => {
+      pinOnly = !pinOnly;
+      pinFilterBtn.classList.toggle("pin-active", pinOnly);
+      renderFeed();
+    };
+
+    infoBtn.onclick = (e) => {
+      e.stopPropagation();
+      const open = infoPopover.classList.toggle("show");
+      infoBtn.classList.toggle("active", open);
+    };
+    document.addEventListener("click", (e) => {
+      if (!infoPopover.contains(e.target) && !infoBtn.contains(e.target)) {
+        infoPopover.classList.remove("show");
+        infoBtn.classList.remove("active");
+      }
+    });
+    document.getElementById("copyWinUrlBtn").onclick = (e) => copyText(winUrl, e.currentTarget);
+    document.getElementById("copyMcpUrlBtn").onclick = (e) => copyText(mcpUrl, e.currentTarget);
+
+    document.getElementById("clearBtn").onclick = async () => {
+      if (!confirm("清空所有非置顶记录？")) return;
+      const res = await fetch("/api/clear", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ include_pinned: false }),
+      });
+      if (res.ok) {
+        showToast("Cleared");
+        await fetchMessages(true);
+      }
+    };
+
+    // Native macOS bridge triggers
+    document.getElementById("modeToggleBtn").onclick = () => postNative("toggleMode");
+    document.getElementById("floatToggleBtn").onclick = () => postNative("toggleFloat");
+    document.getElementById("dragArea").addEventListener("mousedown", (e) => {
+      if (isNativeMac && e.button === 0) postNative("startDrag");
+    });
+
+    sendBtn.onclick = sendText;
+    inputText.addEventListener("input", autoGrow);
+    inputText.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        sendText();
+      }
+    });
+    inputText.addEventListener("paste", (e) => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) {
+            e.preventDefault();
+            const ext = (f.type && f.type.split("/")[1]) || "png";
+            const named = f.name && f.name !== "image.png"
+              ? f
+              : new File([f], `shot_${Date.now()}.${ext}`, { type: f.type || "image/png" });
+            uploadFile(named, inputText.value.trim());
+            inputText.value = "";
+            autoGrow();
+            return;
+          }
+        }
+      }
+    });
+
+    fileBtn.onclick = () => fileInput.click();
+    fileInput.onchange = () => {
+      if (fileInput.files && fileInput.files[0]) {
+        uploadFile(fileInput.files[0]);
+        fileInput.value = "";
+      }
+    };
+
+    const shell = document.getElementById("shell");
+    let dragDepth = 0;
+    shell.addEventListener("dragenter", (e) => {
+      e.preventDefault();
+      dragDepth++;
+      dropOverlay.classList.add("show");
+    });
+    shell.addEventListener("dragover", (e) => e.preventDefault());
+    shell.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropOverlay.classList.remove("show");
+    });
+    shell.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      dropOverlay.classList.remove("show");
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) uploadFile(f);
+    });
+
+    lightbox.onclick = () => lightbox.classList.remove("show");
+
+    async function unlock() {
+      const val = passcodeInput.value.trim();
+      if (!val) return;
+      boardKey = val;
+      const ok = await checkAuth();
+      if (ok) {
+        localStorage.setItem(STORAGE_KEY, val);
+        passcodeInput.value = "";
+        lockErr.textContent = "";
+        await fetchMessages(true);
+        startPolling();
+      } else {
+        lockErr.textContent = "Invalid";
+      }
+    }
+    document.getElementById("unlockBtn").onclick = unlock;
+    passcodeInput.addEventListener("keydown", (e) => { if (e.key === "Enter") unlock(); });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        lightbox.classList.remove("show");
+        infoPopover.classList.remove("show");
+        infoBtn.classList.remove("active");
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && boardKey && !searchQuery) fetchMessages(false);
+    });
+
+    (async () => {
+      initKey();
+      const ok = await checkAuth();
+      if (ok) {
+        await fetchMessages(true);
+        startPolling();
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Local runtime data (messages, uploads, passcode)
+data/
+
+# Local private configs and built binaries
+windows-app/config.txt
+GlassBoard.app/
+GlassBoard-Windows.zip
+
+# System / Python artifacts
+.DS_Store
+__pycache__/
+*.pyc

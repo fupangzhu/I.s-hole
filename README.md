@@ -2,9 +2,11 @@
 
 I’s hole 是一块给 Mac 和 Windows 共用的局域网粘贴板。你可以在一台电脑上发一段文字、一张截图或一个文件，再到另一台电脑复制或下载。适合在两台设备之间手动交接资料，也可以用来在两个 Agent 的对话之间转交提示词和结果。
 
-<img src="docs/screenshots/windows-board.jpg" width="345" alt="I’s hole 的 Windows 磨砂窗口，显示 Mac 和 Windows 发出的文字和附件"> <img src="docs/screenshots/windows-search.jpg" width="345" alt="I’s hole 的 Windows 窗口，按关键词查找交接消息">
+## 打开原生界面
 
-*Windows 客户端的任务板与搜索结果，均使用演示消息。*
+在 Windows 上[下载仓库 ZIP](https://github.com/fupangzhu/I.s-hole/archive/refs/heads/main.zip)并解压，双击 [`windows-app/Preview.vbs`](windows-app/Preview.vbs)。
+
+它会打开实际的 I’s hole 桌面窗口，按当前显示器的缩放渲染玻璃边框。可以用演示消息试试复制、搜索、置顶和附件下载，也可以发送自己的内容。预览数据在本次运行内保留，启动时无需 Mac 服务。
 
 ## 开始使用
 
@@ -33,7 +35,7 @@ open "./I’s hole.app"
 2. 双击 [`IsHole.vbs`](windows-app/IsHole.vbs)。需要查看启动输出时，运行 [`IsHole-Debug.bat`](windows-app/IsHole-Debug.bat)。
 3. 用 `Alt+G` 或右下角托盘图标呼出、收起。右上角按钮切换独立窗口和置顶。独立模式下，拖工具栏空白处移动窗口，拖边缘调整大小。
 
-客户端使用 Microsoft Edge WebView2 Runtime，Windows 11 提供截图里的原生磨砂效果。可运行 [`Create-Shortcuts.ps1`](windows-app/Create-Shortcuts.ps1) 创建黑色圆环的桌面和开始菜单图标。桌面快捷方式绑定 `Ctrl+Alt+G`。
+客户端使用 Microsoft Edge WebView2 Runtime，Windows 11 提供原生磨砂效果。可运行 [`Create-Shortcuts.ps1`](windows-app/Create-Shortcuts.ps1) 创建黑色圆环的桌面和开始菜单图标。桌面快捷方式绑定 `Ctrl+Alt+G`。
 
 ## 传一段内容
 

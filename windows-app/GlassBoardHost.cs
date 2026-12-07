@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -43,7 +44,8 @@ public sealed class GlassBoardWinHost : ApplicationContext
         catch (EntryPointNotFoundException) { }
     }
 
-    public GlassBoardWinHost(Uri uri, string css, string script, EventWaitHandle showSignal, string launcherIconPath)
+    public GlassBoardWinHost(Uri uri, string css, string script, EventWaitHandle showSignal,
+        string launcherIconPath, string previewPage)
     {
         var url = new UriBuilder(uri);
         var query = System.Web.HttpUtility.ParseQueryString(url.Query);
@@ -51,11 +53,14 @@ public sealed class GlassBoardWinHost : ApplicationContext
         url.Query = query.ToString();
         boardUri = url.Uri;
         this.showSignal = showSignal;
+        bool isPreview = !string.IsNullOrEmpty(previewPage);
+        detached = isPreview;
 
         icon = CreateGlassIcon();
         if (File.Exists(launcherIconPath))
             launcherIcon = new Icon(launcherIconPath, new Size(48, 48));
         window = new GlassWindow { Icon = launcherIcon ?? icon };
+        if (isPreview) window.Text += " · 原生预览";
         status = new Label
         {
             Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
@@ -67,31 +72,34 @@ public sealed class GlassBoardWinHost : ApplicationContext
         window.Controls.Add(status);
         window.FormClosing += delegate(object sender, FormClosingEventArgs e)
         {
-            if (quitting || e.CloseReason != CloseReason.UserClosing) return;
+            if (isPreview || quitting || e.CloseReason != CloseReason.UserClosing) return;
             e.Cancel = true;
             HideBoard();
         };
+        if (isPreview) window.FormClosed += delegate { ExitThread(); };
         window.Shown += async delegate
         {
             try
             {
                 string profile = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ProfileFolder);
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    isPreview ? @"GlassBoard\WebView2PreviewProfile" : ProfileFolder);
                 CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, profile);
                 await web.EnsureCoreWebView2Async(environment);
                 var core = web.CoreWebView2;
                 core.Settings.AreDevToolsEnabled = false;
                 core.Settings.AreHostObjectsAllowed = false;
+                if (isPreview) ConfigurePreviewPage(core, environment, previewPage);
                 core.NavigationStarting += delegate(object source, CoreWebView2NavigationStartingEventArgs e)
                 {
                     if (IsBoardOrigin(e.Uri)) return;
                     e.Cancel = true;
-                    OpenExternal(e.Uri);
+                    if (!isPreview) OpenExternal(e.Uri);
                 };
                 core.NewWindowRequested += delegate(object source, CoreWebView2NewWindowRequestedEventArgs e)
                 {
                     e.Handled = true;
-                    OpenExternal(e.Uri);
+                    if (!isPreview) OpenExternal(e.Uri);
                 };
                 core.WebMessageReceived += ReceiveWindowCommand;
                 core.NavigationCompleted += delegate(object source, CoreWebView2NavigationCompletedEventArgs e)
@@ -104,6 +112,7 @@ public sealed class GlassBoardWinHost : ApplicationContext
                     }
                     ShowStatus(e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled
                         ? "页面加载已取消。请从托盘重新打开。"
+                        : isPreview ? "无法加载原生预览。点击重试。"
                         : "连不到 I’s hole。确认 Mac 服务在线后，点击重试。", true);
                 };
                 string frameCss = ":root{--glassboard-top-radius:" + GlassWindow.TopCornerRadius +
@@ -133,7 +142,8 @@ public sealed class GlassBoardWinHost : ApplicationContext
         };
 
         var menu = new ContextMenuStrip();
-        menu.Items.Add("显示 / 隐藏 (Alt+G)", null, delegate { ToggleVisible(); });
+        menu.Items.Add(isPreview ? "显示 / 隐藏预览" : "显示 / 隐藏 (Alt+G)",
+            null, delegate { ToggleVisible(); });
         modeItem = new ToolStripMenuItem();
         modeItem.Click += delegate { ToggleMode(); };
         menu.Items.Add(modeItem);
@@ -141,26 +151,49 @@ public sealed class GlassBoardWinHost : ApplicationContext
         topItem.Click += delegate { ToggleTop(); };
         menu.Items.Add(topItem);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("在浏览器打开", null, delegate
+        if (!isPreview)
         {
-            var browserUri = new UriBuilder(boardUri);
-            var browserQuery = System.Web.HttpUtility.ParseQueryString(browserUri.Query);
-            browserQuery.Remove("native");
-            browserUri.Query = browserQuery.ToString();
-            OpenExternal(browserUri.Uri.AbsoluteUri);
-        });
-        menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("在浏览器打开", null, delegate
+            {
+                var browserUri = new UriBuilder(boardUri);
+                var browserQuery = System.Web.HttpUtility.ParseQueryString(browserUri.Query);
+                browserQuery.Remove("native");
+                browserUri.Query = browserQuery.ToString();
+                OpenExternal(browserUri.Uri.AbsoluteUri);
+            });
+            menu.Items.Add(new ToolStripSeparator());
+        }
         menu.Items.Add("退出 I’s hole", null, delegate { ExitThread(); });
-        trayIcon = new NotifyIcon { Icon = icon, Text = "I’s hole (Alt+G)", ContextMenuStrip = menu, Visible = true };
+        trayIcon = new NotifyIcon
+        {
+            Icon = icon, Text = isPreview ? "I’s hole · 原生预览" : "I’s hole (Alt+G)",
+            ContextMenuStrip = menu, Visible = true
+        };
         trayIcon.MouseClick += delegate(object sender, MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Left) ToggleVisible();
         };
-        hotkeyWindow = new HotkeyWindow(ToggleVisible);
+        if (!isPreview) hotkeyWindow = new HotkeyWindow(ToggleVisible);
         watchTimer = new System.Windows.Forms.Timer { Interval = 220 };
         watchTimer.Tick += delegate { WatchWindow(); };
         watchTimer.Start();
         ShowBoard(true);
+    }
+
+    private void ConfigurePreviewPage(CoreWebView2 core, CoreWebView2Environment environment, string html)
+    {
+        byte[] page = Encoding.UTF8.GetBytes(html);
+        byte[] missing = Encoding.UTF8.GetBytes("Not found");
+        core.AddWebResourceRequestedFilter(boardUri.GetLeftPart(UriPartial.Authority) + "/*",
+            CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+        core.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            bool isMainDocument = e.Request.Method == "GET" && new Uri(e.Request.Uri).AbsolutePath == "/";
+            e.Response = environment.CreateWebResourceResponse(
+                new MemoryStream(isMainDocument ? page : missing, false),
+                isMainDocument ? 200 : 404, isMainDocument ? "OK" : "Not Found",
+                isMainDocument ? "Content-Type: text/html; charset=utf-8" : "Content-Type: text/plain; charset=utf-8");
+        };
     }
 
     private bool IsBoardOrigin(string address)
@@ -308,7 +341,7 @@ public sealed class GlassBoardWinHost : ApplicationContext
         if (quitting) return;
         quitting = true;
         watchTimer.Dispose();
-        hotkeyWindow.Dispose();
+        if (hotkeyWindow != null) hotkeyWindow.Dispose();
         trayIcon.Visible = false;
         trayIcon.ContextMenuStrip.Dispose();
         trayIcon.Dispose();

@@ -1,14 +1,19 @@
 param(
-    [string]$ConfigPath = (Join-Path $PSScriptRoot 'config.txt')
+    [string]$ConfigPath = (Join-Path $PSScriptRoot 'config.txt'),
+    [switch]$Preview
 )
 
 $ErrorActionPreference = 'Stop'
 
-$targetUrl = Get-Content -LiteralPath $ConfigPath -Encoding UTF8 |
-    ForEach-Object { $_.Trim() } |
-    Where-Object { $_.StartsWith('URL=') } |
-    ForEach-Object { $_.Substring(4).Trim() } |
-    Select-Object -Last 1
+if ($Preview) {
+    $targetUrl = 'https://ishole-preview.test/?key=preview'
+} else {
+    $targetUrl = Get-Content -LiteralPath $ConfigPath -Encoding UTF8 |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_.StartsWith('URL=') } |
+        ForEach-Object { $_.Substring(4).Trim() } |
+        Select-Object -Last 1
+}
 
 $boardUri = $null
 if (-not [Uri]::TryCreate($targetUrl, [UriKind]::Absolute, [ref]$boardUri) -or
@@ -16,11 +21,12 @@ if (-not [Uri]::TryCreate($targetUrl, [UriKind]::Absolute, [ref]$boardUri) -or
     throw 'config.txt needs a valid HTTP or HTTPS URL= entry.'
 }
 
+$instanceName = if ($Preview) { 'GlassBoardWinPreview' } else { 'GlassBoardWin' }
 $showSignal = New-Object System.Threading.EventWaitHandle(
-    $false, [System.Threading.EventResetMode]::AutoReset, 'Local\GlassBoardWinShow'
+    $false, [System.Threading.EventResetMode]::AutoReset, "Local\${instanceName}Show"
 )
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, 'Local\GlassBoardWinTraySingleton', [ref]$createdNew)
+$mutex = New-Object System.Threading.Mutex($true, "Local\${instanceName}TraySingleton", [ref]$createdNew)
 if (-not $createdNew) {
     [void]$showSignal.Set()
     $showSignal.Dispose()
@@ -46,7 +52,12 @@ try {
     $css = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GlassBoard.css'))
     $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GlassBoard.js'))
     $launcherIcon = Join-Path $PSScriptRoot 'IsHole.ico'
-    $ctx = New-Object GlassBoardWinHost($boardUri, $css, $script, $showSignal, $launcherIcon)
+    $previewPage = $null
+    if ($Preview) {
+        $previewPage = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\index.html'))
+        $script += "`n" + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Preview.js'))
+    }
+    $ctx = New-Object GlassBoardWinHost($boardUri, $css, $script, $showSignal, $launcherIcon, $previewPage)
     [System.Windows.Forms.Application]::Run($ctx)
 } finally {
     $mutex.ReleaseMutex()

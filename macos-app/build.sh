@@ -54,4 +54,6 @@ swiftc \
   "$SCRIPT_DIR/GlassBoard.swift" \
   -o "$MACOS_DIR/GlassBoard"
 
+codesign -s - --force --deep "$APP_DIR" >/dev/null 2>&1 || true
+
 echo "Built $APP_DIR successfully."

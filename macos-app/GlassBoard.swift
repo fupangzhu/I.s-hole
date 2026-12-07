@@ -117,15 +117,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return code
     }
 
+    private func makeRingStatusImage() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: size, flipped: false) { rect in
+            let ringRect = rect.insetBy(dx: 3.0, dy: 3.0)
+            let path = NSBezierPath(ovalIn: ringRect)
+            path.lineWidth = 2.6
+            NSColor.labelColor.setStroke()
+            path.stroke()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem.button {
-            if let img = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "I’s hole") {
-                img.isTemplate = true
-                btn.image = img
-            } else {
-                btn.title = "G"
-            }
+            btn.image = makeRingStatusImage()
+            btn.image?.accessibilityDescription = "I’s hole"
             btn.toolTip = "I’s hole"
             btn.target = self
             btn.action = #selector(handleStatusClick(_:))

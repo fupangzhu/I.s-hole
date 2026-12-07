@@ -1,63 +1,67 @@
 # I’s hole
 
-I’s hole 是一块给 Mac 和 Windows 共用的局域网粘贴板。你可以在一台电脑上发一段文字、一张截图或一个文件，再到另一台电脑复制或下载。适合在两台设备之间手动交接资料，也可以用来在两个 Agent 的对话之间转交提示词和结果。
+Mac 与 Windows 共用的局域网液态玻璃粘贴板：零外部依赖，支持文本、截图、文件实时互传，并内置 Streamable HTTP MCP 接口供 AI Agent 读写。
 
-## 打开原生界面
+<table>
+  <tr>
+    <td width="300" align="center" valign="middle">
+      <img src="docs/screenshots/macos-board.jpg" width="275" alt="macOS 菜单栏吸附液态玻璃窗口（演示数据）" />
+    </td>
+    <td valign="middle">
+      <img src="docs/screenshots/architecture.svg" width="100%" alt="I’s hole 架构图：macOS 宿主与菜单栏应用、局域网 HTTP/MCP、Windows WebView2 客户端" />
+      <br /><br />
+      <ul>
+        <li><strong>单服务双端</strong>：Mac 运行 <code>server.py</code>（Python 3 标准库 + SQLite），Mac 与 Windows 渲染同一份 <code>index.html</code>。</li>
+        <li><strong>原生磨砂形态</strong>：Mac 吸附顶部状态栏 / 拖出独立窗；Windows 常驻右下角托盘 / <code>Alt+G</code> 呼出。</li>
+        <li><strong>离线原生预览</strong>：Windows 下载解压后直接双击 <a href="windows-app/Preview.vbs"><code>windows-app/Preview.vbs</code></a>，无需启动 Mac 服务即可体验真实磨砂窗口。</li>
+      </ul>
+    </td>
+  </tr>
+</table>
 
-在 Windows 上[下载仓库 ZIP](https://github.com/fupangzhu/I.s-hole/archive/refs/heads/main.zip)并解压，双击 [`windows-app/Preview.vbs`](windows-app/Preview.vbs)。
+## 快速开始
 
-它会打开实际的 I’s hole 桌面窗口，按当前显示器的缩放渲染玻璃边框。可以用演示消息试试复制、搜索、置顶和附件下载，也可以发送自己的内容。预览数据在本次运行内保留，启动时无需 Mac 服务。
-
-## 开始使用
-
-### 在 Mac 上启动共享板
-
-在仓库根目录运行：
+### Mac（服务端 + 菜单栏客户端）
 
 ```bash
-./start.sh
+./start.sh                 # 启动服务（默认 :8765，终端打印 Mac / Windows / MCP 地址与 6 位口令）
+./macos-app/build.sh       # 编译原生菜单栏应用（macOS 26+ 用原生 Liquid Glass，旧版自动磨砂）
+open "./I’s hole.app"      # 启动后常驻顶部状态栏圆环图标，点击弹出，拖顶栏可脱离为独立窗
 ```
 
-服务用 Python 3 标准库运行，默认端口为 `8765`。首次启动会生成六位口令，终端会打印 Mac、Windows 和 MCP 的地址。在 Mac 浏览器打开 **Mac URL** 就可以用。
+### Windows（托盘磨砂客户端）
 
-如果希望从菜单栏呼出，也可以构建原生客户端：
+1. 复制 [`windows-app/config.example.txt`](windows-app/config.example.txt) 为 `windows-app/config.txt`，填入 Mac 终端打印的 **Windows URL**。
+2. 双击 [`windows-app/IsHole.vbs`](windows-app/IsHole.vbs) 启动（排错用 `IsHole-Debug.bat`；运行 `Create-Shortcuts.ps1` 可创建圆环桌面/开始菜单快捷方式）。
+3. 依赖系统自带 Microsoft Edge WebView2 Runtime；Windows 11 自动启用原生亚克力磨砂与圆角。
 
-```bash
-./macos-app/build.sh
-open "./I’s hole.app"
-```
+## 交互与快捷键
 
-构建需要包含 macOS 26 SDK 的 Swift 工具链。原生应用支持菜单栏吸附和独立悬浮窗口，在 macOS 26 上使用系统液态玻璃，旧版使用系统磨砂。应用会复用已经运行的服务，也可以从仓库目录启动服务。
-
-### 在 Windows 上打开
-
-1. 把 [`windows-app/config.example.txt`](windows-app/config.example.txt) 复制为同目录的 `config.txt`，将 `URL=` 后的值换成 Mac 终端打印的 **Windows URL**。
-2. 双击 [`IsHole.vbs`](windows-app/IsHole.vbs)。需要查看启动输出时，运行 [`IsHole-Debug.bat`](windows-app/IsHole-Debug.bat)。
-3. 用 `Alt+G` 或右下角托盘图标呼出、收起。右上角按钮切换独立窗口和置顶。独立模式下，拖工具栏空白处移动窗口，拖边缘调整大小。
-
-客户端使用 Microsoft Edge WebView2 Runtime，Windows 11 提供原生磨砂效果。可运行 [`Create-Shortcuts.ps1`](windows-app/Create-Shortcuts.ps1) 创建黑色圆环的桌面和开始菜单图标。桌面快捷方式绑定 `Ctrl+Alt+G`。
-
-## 传一段内容
-
-在输入区粘贴文字或截图，或用回形针选择附件。点发送，也可以用 `⌘+Enter` 或 `Ctrl+Enter` 发送文字。另一台设备会看到这条消息，点击复制按钮取走文字，点击附件名下载文件。单个附件上限为 20 MB，常用内容可以置顶，历史内容可以搜索。
-
-## 给 Agent 使用
-
-把 Mac 终端打印的 **MCP URL** 添加到支持 Streamable HTTP 的客户端，即可对同一块板调用：
-
-| 工具 | 用途 |
+| 场景 | 操作 |
 | --- | --- |
-| `ping_mac` | 检查客户端是否连到 Mac 服务 |
-| `read_board` | 读取最近的消息 |
-| `post_board` | 发送一条文字消息 |
+| 发送文字 / 截图 / 文件 | `⌘+Enter` / `Ctrl+Enter` 发送；支持直接 `⌘V` / `Ctrl+V` 贴图或拖拽文件（单文件 ≤ 20 MB） |
+| 呼出 / 收起窗口 | Mac 点顶部状态栏圆环图标；Windows 点托盘图标或按 `Alt+G`（快捷方式绑定 `Ctrl+Alt+G`） |
+| 吸附 ↔ 独立窗 / 置顶 | 右上角按钮切换；Mac 可直接拖顶栏空白处脱离，右键状态栏/托盘图标可快速切换 |
+| 复制 / 置顶 / 搜索 | 卡片右上角一键复制（兼容纯 HTTP）、置顶、删除；顶栏放大镜展开搜索 |
 
-## 项目结构
+## 接口与 MCP（AI / 自动化速查）
 
-| 位置 | 负责什么 |
+> 鉴权：首次运行在 `data/config.json` 生成 6 位口令，接口通过 `X-Board-Key`、`Authorization: Bearer` 或 `?key=` 校验。
+
+| 协议 | 入口 | 用途 |
+| --- | --- | --- |
+| REST | `GET /health` · `GET /api/whoami` | 健康检查、设备识别与当前局域网连接信息 |
+| REST | `GET /api/messages?since_id=&q=` · `POST /api/messages` | 增量拉取 / 搜索 / 发送文本 |
+| REST | `POST /api/upload` · `GET /api/files/<name>` | 上传 / 下载附件（Headers：`X-File-Name`、`X-File-Mime`、`X-Sender`、`X-Caption`） |
+| REST | `PATCH /api/messages/<id>/pin` · `DELETE /api/messages/<id>` · `POST /api/clear` | 置顶、删除单条、清空非置顶 |
+| MCP | `POST /mcp`（Streamable HTTP） | 提供 `ping_mac`、`read_board(limit?)`、`post_board(content, sender?)` |
+
+## 目录索引
+
+| 路径 | 职责 |
 | --- | --- |
-| [`server.py`](server.py) | 提供共享板页面、消息与附件接口和 MCP，使用 SQLite 保存消息 |
-| [`index.html`](index.html) | Mac、Windows 和浏览器共用的消息界面 |
-| [`macos-app/`](macos-app/) | Swift、AppKit 和 WKWebView 菜单栏客户端 |
-| [`windows-app/`](windows-app/) | PowerShell 启动器、C# 托盘和窗口宿主、WebView2 运行库接口及 Windows 玻璃样式 |
-
-两端渲染的是 Mac 服务提供的同一张页面。改消息和附件交互看 `index.html`；改 Windows 圆角、亮边和阴影看 `windows-app/GlassBoard.css`，原生磨砂合成在 `windows-app/GlassBoardBackdrop.cs`。服务运行时的口令、数据库和上传文件存放在本机的 `data/`。
+| [`server.py`](server.py) | HTTP 服务、SQLite 存储、鉴权、附件读写与 `/mcp` 端点 |
+| [`index.html`](index.html) | Mac / Windows / 浏览器共用的 Liquid Glass 前端与桥接脚本 |
+| [`macos-app/`](macos-app/) | `GlassBoard.swift`（AppKit + WKWebView + `NSGlassEffectView`）与 `build.sh` |
+| [`windows-app/`](windows-app/) | `IsHole.vbs` / `Preview.vbs`、C# WebView2 宿主、磨砂合成与 `GlassBoard.css/js` |
+| `data/` | 本机运行数据（`board.db`、`config.json`、`uploads/`，已 `.gitignore` 不入库） |

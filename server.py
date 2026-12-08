@@ -659,7 +659,10 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
-        print(f"[BOARD] {self.client_address[0]} - {fmt % args}", flush=True)
+        try:
+            print(f"[BOARD] {self.client_address[0]} - {fmt % args}", flush=True)
+        except OSError:
+            pass
 
     def _send_json(self, code: int, payload, extra_headers=None):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

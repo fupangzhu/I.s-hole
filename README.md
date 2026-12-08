@@ -24,7 +24,7 @@ Mac 与 Windows 共用的局域网液态玻璃粘贴板：零外部依赖，支�
 1. 让设备加入同一个局域网。在一台电脑上打开 I’s hole，选择 **作为主机**。主机需要 Python 3.9+，共享内容保存在主机上。
 2. 在剪贴板右上角打开 **共享连接地址**，复制含口令的完整链接。保持主机应用运行，窗口可收起到托盘或菜单栏。
 3. 其他电脑选择 **连接主机**，粘贴完整链接，以后会自动连接。只填 IP 时默认使用 `8765` 端口，首次访问会要求输入口令。浏览器也可直接打开完整链接。
-4. 要换主机，从 Windows 托盘或 Mac 菜单栏的圆环右键菜单打开 **连接设置**。Windows 主机如出现防火墙提示，允许 Python 在专用网络上通信。
+4. **过程中无缝切主机**：在客户端右上角 🔗 弹窗（或托盘/菜单栏右键「连接设置」）中可看到局域网自动发现的在线主机；点击 **接管为主机** 会自动同步当前主机的全部消息、置顶与附件，并通知其他已连接设备与浏览器自动切换到新主机。Windows 主机如出现防火墙提示，允许 Python 在专用网络上通信。
 
 ### Mac
 
@@ -58,6 +58,8 @@ open "./I’s hole.app"      # 启动后常驻顶部状态栏圆环图标，点�
 | REST | `GET /api/messages?since_id=&q=` · `POST /api/messages` | 增量拉取 / 搜索 / 发送文本 |
 | REST | `POST /api/upload` · `GET /api/files/<name>` | 上传 / 下载附件（Headers：`X-File-Name`、`X-File-Mime`、`X-Sender`、`X-Caption`） |
 | REST | `PATCH /api/messages/<id>/pin` · `DELETE /api/messages/<id>` · `POST /api/clear` | 置顶、删除单条、清空非置顶 |
+| REST | `GET /api/peers?refresh=1` · `GET /api/export` · `POST /api/import` | 局域网 UDP (`:8766`) 在线主机发现、快照导出与幂等合并导入 |
+| REST | `POST /api/handoff` · `POST /api/shutdown` | 广播切换至新主机（轮询自动携带）与本机安全停服（仅 loopback） |
 | MCP | `POST /mcp`（Streamable HTTP） | 提供 `ping_mac`、`read_board(limit?)`、`post_board(content, sender?)` |
 
 ## 目录索引

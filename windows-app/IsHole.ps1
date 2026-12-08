@@ -35,6 +35,8 @@ try {
     [GlassBoardWinHost]::EnableDpiAwareness()
     [System.Windows.Forms.Application]::EnableVisualStyles()
     $configure = $null
+    $hostCommand = $null
+    $roleProvider = $null
     if ($Preview) {
         $boardUri = [Uri]'https://ishole-preview.test/?key=preview'
     } else {
@@ -50,6 +52,11 @@ try {
         if (-not $boardUri) { $boardUri = Open-BoardConnection $null }
         if (-not $boardUri) { return }
         $configure = [Func[Windows.Forms.IWin32Window, Uri]]{ param($owner) Open-BoardConnection $owner }
+        $hostCommand = [Func[string, string, string, Windows.Forms.IWin32Window, Uri]]{
+            param($action, $arg1, $arg2, $owner)
+            Invoke-BoardHostCommand $action $arg1 $arg2 $owner
+        }
+        $roleProvider = [Func[string]]{ Get-BoardRole }
     }
     $css = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GlassBoard.css'))
     $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GlassBoard.js'))
@@ -59,7 +66,7 @@ try {
         $previewPage = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\index.html'))
         $script += "`n" + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Preview.js'))
     }
-    $ctx = [GlassBoardWinHost]::new($boardUri, $css, $script, $showSignal, $launcherIcon, $previewPage, $configure)
+    $ctx = [GlassBoardWinHost]::new($boardUri, $css, $script, $showSignal, $launcherIcon, $previewPage, $configure, $hostCommand, $roleProvider)
     [System.Windows.Forms.Application]::Run($ctx)
 } finally {
     if (Get-Command Stop-BoardServer -ErrorAction SilentlyContinue) { Stop-BoardServer }

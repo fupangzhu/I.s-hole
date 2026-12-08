@@ -31,20 +31,29 @@ window.fetch = (input, options) => {
   const url = new URL(input);
   const action = url.pathname === "/state" ? "state"
     : url.pathname === "/cmd" ? url.searchParams.get("action") : null;
-  if (!["state", "toggleMode", "toggleFloat"].includes(action)) {
+  if (!["state", "toggleMode", "toggleFloat", "openSettings", "switchHost", "takeoverHost"].includes(action)) {
     return browserFetch(input, options);
   }
   const id = ++nextRequest;
+  let wire = `${action}:${id}`;
+  if (action === "switchHost") {
+    const target = url.searchParams.get("url") || "";
+    wire = `${action}:${id}:${encodeURIComponent(target)}`;
+  } else if (action === "takeoverHost") {
+    const src = url.searchParams.get("sourceUrl") || "";
+    const key = url.searchParams.get("sourceKey") || "";
+    wire = `${action}:${id}:${encodeURIComponent(src)}:${encodeURIComponent(key)}`;
+  }
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       pending.delete(id);
       reject(new Error("GlassBoard window did not reply"));
-    }, 3000);
+    }, 15000);
     pending.set(id, state => {
       clearTimeout(timeout);
       resolve(new Response(JSON.stringify(state), { headers: { "Content-Type": "application/json" } }));
     });
-    nativeWindow.postMessage(`${action}:${id}`);
+    nativeWindow.postMessage(wire);
   });
 };
 

@@ -28,6 +28,10 @@ public sealed class GlassBoardWinHost : ApplicationContext
     private readonly ToolStripMenuItem topItem;
     private readonly System.Windows.Forms.Timer watchTimer;
     private readonly EventWaitHandle showSignal;
+    private readonly Func<string, string, string, IWin32Window, Uri> hostCommand;
+    private readonly Func<string> roleProvider;
+    private readonly string boardScript;
+    private readonly string boardFrameCss;
     private Rectangle detachedBounds;
     private DateTime shownAt;
     private bool detached;
@@ -48,10 +52,14 @@ public sealed class GlassBoardWinHost : ApplicationContext
     }
 
     public GlassBoardWinHost(Uri uri, string css, string script, EventWaitHandle showSignal,
-        string launcherIconPath, string previewPage, Func<IWin32Window, Uri> configure)
+        string launcherIconPath, string previewPage, Func<IWin32Window, Uri> configure,
+        Func<string, string, string, IWin32Window, Uri> hostCommand = null, Func<string> roleProvider = null)
     {
         boardUri = NativeBoardUri(uri);
         this.showSignal = showSignal;
+        this.hostCommand = hostCommand;
+        this.roleProvider = roleProvider;
+        this.boardScript = script;
         bool isPreview = !string.IsNullOrEmpty(previewPage);
         detached = isPreview;
 
@@ -69,6 +77,7 @@ public sealed class GlassBoardWinHost : ApplicationContext
         string frameCss = ":root{--glassboard-top-radius:" + GlassWindow.TopCornerRadius +
             "px;--glassboard-top-rise:" + GlassWindow.TopCornerRise +
             "px;--glassboard-bottom-radius:" + GlassWindow.BottomCornerRadius + "px;}\n" + css;
+        this.boardFrameCss = frameCss;
         status = new Label
         {
             Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
@@ -158,16 +167,7 @@ public sealed class GlassBoardWinHost : ApplicationContext
             {
                 ShowBoard(false);
                 Uri next = configure(window);
-                if (next == null) return;
-                Uri previous = boardUri;
-                boardUri = NativeBoardUri(next);
-                try
-                {
-                    if (web.CoreWebView2 != null && !IsBoardOrigin(previous.AbsoluteUri))
-                        await InstallBoardScript(script, frameCss);
-                    NavigateToBoard();
-                }
-                catch (Exception ex) { ShowStatus(ex.Message, false); }
+                await ApplyNextBoardUri(next);
             });
             menu.Items.Add("在浏览器打开", null, delegate
             {
@@ -269,7 +269,21 @@ public sealed class GlassBoardWinHost : ApplicationContext
         status.BringToFront();
     }
 
-    private void ReceiveWindowCommand(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+    private async Task ApplyNextBoardUri(Uri next)
+    {
+        if (next == null) return;
+        Uri previous = boardUri;
+        boardUri = NativeBoardUri(next);
+        try
+        {
+            if (web.CoreWebView2 != null && !IsBoardOrigin(previous.AbsoluteUri))
+                await InstallBoardScript(boardScript, boardFrameCss);
+            NavigateToBoard();
+        }
+        catch (Exception ex) { ShowStatus(ex.Message, false); }
+    }
+
+    private async void ReceiveWindowCommand(object sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (!IsBoardOrigin(e.Source)) return;
         string message;
@@ -297,12 +311,32 @@ public sealed class GlassBoardWinHost : ApplicationContext
             return;
         }
         int request;
-        if (command.Length != 2 || !int.TryParse(command[1], out request)) return;
+        if (command.Length < 2 || !int.TryParse(command[1], out request)) return;
         switch (command[0])
         {
             case "toggleMode": ToggleMode(); break;
             case "toggleFloat": ToggleTop(); break;
             case "state": break;
+            case "openSettings":
+            case "switchHost":
+            case "takeoverHost":
+                if (hostCommand != null)
+                {
+                    string arg1 = command.Length >= 3 ? Uri.UnescapeDataString(command[2]) : "";
+                    string arg2 = command.Length >= 4 ? Uri.UnescapeDataString(command[3]) : "";
+                    try
+                    {
+                        Uri next = hostCommand(command[0], arg1, arg2, window);
+                        web.CoreWebView2.PostWebMessageAsJson("{\"id\":" + request + ",\"state\":" + StateJson() + "}");
+                        await ApplyNextBoardUri(next);
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(window, ex.Message, "I’s hole", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+                break;
             default: return;
         }
         web.CoreWebView2.PostWebMessageAsJson("{\"id\":" + request + ",\"state\":" + StateJson() + "}");
@@ -310,8 +344,10 @@ public sealed class GlassBoardWinHost : ApplicationContext
 
     private string StateJson()
     {
+        string role = roleProvider != null ? roleProvider() : "";
         return "{\"detached\":" + (detached ? "true" : "false") +
-            ",\"alwaysOnTop\":" + (alwaysOnTop ? "true" : "false") + "}";
+            ",\"alwaysOnTop\":" + (alwaysOnTop ? "true" : "false") +
+            (string.IsNullOrEmpty(role) ? "" : ",\"role\":" + JsString(role)) + "}";
     }
 
     private void SyncWindowState()

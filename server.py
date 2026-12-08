@@ -1,19 +1,31 @@
 #!/usr/bin/env python3
 """
-LAN Paste Board + MCP Probe Server
+I’s hole - LAN Liquid Glass Paste Board + MCP Server
 Zero external dependencies (Python 3.9+ standard library only).
+Supports:
+  - SQLite message & file sharing with 6-digit passcode auth
+  - Snapshot export/import (deduplicated) for seamless host takeover
+  - Handoff notifications so connected clients auto-follow a new host
+  - LAN UDP peer discovery (address/hostname only, never broadcasts passcode)
+  - Streamable HTTP MCP endpoint (/mcp)
 """
 
+import argparse
+import base64
 import json
 import mimetypes
 import os
+import platform
 import re
 import secrets
 import socket
 import sqlite3
+import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,14 +40,34 @@ INDEX_PATH = BASE_DIR / "index.html"
 
 HOST = os.environ.get("PASTE_BOARD_HOST", "0.0.0.0")
 PORT = int(os.environ.get("PASTE_BOARD_PORT", "8765"))
+DISCOVERY_PORT = int(os.environ.get("PASTE_BOARD_DISCOVERY_PORT", "8766"))
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
+MAX_IMPORT_BYTES = 80 * 1024 * 1024  # 80 MB snapshot limit
+HANDOFF_TTL_SEC = 300
+PEER_TTL_SEC = 15
 
 DB_LOCK = threading.Lock()
+STATE_LOCK = threading.Lock()
 MCP_SESSION_ID = str(uuid.uuid4())
+SERVER_INSTANCE = None
+HANDOFF_TARGET = None  # {"url": ..., "host": ..., "at": float}
+DISCOVERED_PEERS = {}  # key: "ip:port" -> dict
+
+
+def detect_platform_label() -> str:
+    sys_name = platform.system().lower()
+    if sys_name == "darwin":
+        return "Mac"
+    if sys_name == "windows":
+        return "Windows"
+    return "Linux"
+
+
+HOST_PLATFORM = detect_platform_label()
 
 
 def detect_lan_ip() -> str:
-    # Prefer real LAN IPv4 from ifconfig (skip loopback, link-local, and 198.18.x TUN proxy)
+    # Prefer real LAN IPv4 from ifconfig on macOS/Linux (skip loopback, link-local, 198.18.x TUN proxy)
     try:
         import subprocess
         out = subprocess.check_output(["ifconfig"], text=True, timeout=2)
@@ -55,6 +87,13 @@ def detect_lan_ip() -> str:
             return ip
     except Exception:
         pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith(("127.", "169.254.", "198.18.", "198.19.")):
+                return ip
+    except Exception:
+        pass
     return "127.0.0.1"
 
 
@@ -72,7 +111,6 @@ def load_or_create_config() -> dict:
                 return cfg
         except Exception:
             pass
-    # 6-digit numeric/alphanumeric easy-to-type passcode
     passcode = "".join(secrets.choice("0123456789") for _ in range(6))
     cfg = {
         "passcode": passcode,
@@ -93,6 +131,8 @@ def get_db() -> sqlite3.Connection:
 
 
 def init_db():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with DB_LOCK:
         conn = get_db()
         conn.execute(
@@ -129,8 +169,8 @@ def row_to_dict(row: sqlite3.Row) -> dict:
 
 def infer_device_label(client_ip: str) -> str:
     if client_ip in ("127.0.0.1", "::1", LAN_IP):
-        return "Mac"
-    return "Windows"
+        return HOST_PLATFORM
+    return "Windows" if HOST_PLATFORM == "Mac" else "Mac"
 
 
 def list_messages(since_id: int = 0, query: str = "", limit: int = 200) -> list:
@@ -256,6 +296,365 @@ def sanitize_filename(name: str) -> str:
     return name or "file"
 
 
+def sanitize_stored_name(name: str) -> str:
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return ""
+    return os.path.basename(name)
+
+
+def export_snapshot(limit: int = 500) -> dict:
+    with DB_LOCK:
+        conn = get_db()
+        rows = conn.execute(
+            """
+            SELECT * FROM (
+                SELECT * FROM messages ORDER BY id DESC LIMIT ?
+            ) ORDER BY id ASC
+            """,
+            (limit,),
+        ).fetchall()
+        conn.close()
+
+    messages = []
+    files = {}
+    total_file_bytes = 0
+    for r in rows:
+        d = dict(r)
+        d["pinned"] = bool(d["pinned"])
+        messages.append(d)
+        stored = sanitize_stored_name(d.get("stored_name") or "")
+        if stored and stored not in files:
+            fpath = UPLOAD_DIR / stored
+            if fpath.exists() and fpath.is_file():
+                fsize = fpath.stat().st_size
+                if fsize <= MAX_UPLOAD_BYTES and total_file_bytes + fsize <= MAX_IMPORT_BYTES // 2:
+                    files[stored] = base64.b64encode(fpath.read_bytes()).decode("ascii")
+                    total_file_bytes += fsize
+
+    return {
+        "version": 1,
+        "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "host": HOSTNAME,
+        "platform": HOST_PLATFORM,
+        "lan_ip": detect_lan_ip(),
+        "port": PORT,
+        "messages": messages,
+        "files": files,
+    }
+
+
+def import_snapshot(payload: dict) -> dict:
+    init_db()
+    messages = payload.get("messages") or []
+    files = payload.get("files") or {}
+
+    saved_files = 0
+    for raw_name, b64_data in files.items():
+        stored = sanitize_stored_name(str(raw_name))
+        if not stored or not isinstance(b64_data, str):
+            continue
+        target = UPLOAD_DIR / stored
+        if not target.exists():
+            try:
+                raw = base64.b64decode(b64_data.encode("ascii"), validate=False)
+                if len(raw) <= MAX_UPLOAD_BYTES:
+                    target.write_bytes(raw)
+                    saved_files += 1
+            except Exception:
+                continue
+
+    imported = 0
+    skipped = 0
+    with DB_LOCK:
+        conn = get_db()
+        existing = set()
+        for row in conn.execute(
+            "SELECT sender, content, file_name, stored_name, file_size, created_at FROM messages"
+        ).fetchall():
+            existing.add(
+                (
+                    row["sender"],
+                    row["content"] or "",
+                    row["file_name"] or "",
+                    row["stored_name"] or "",
+                    int(row["file_size"] or 0),
+                    row["created_at"],
+                )
+            )
+
+        for m in messages:
+            if not isinstance(m, dict):
+                continue
+            sender = str(m.get("sender") or "Unknown")[:32]
+            sender_ip = str(m.get("sender_ip") or "0.0.0.0")[:64]
+            content = str(m.get("content") or "")
+            file_name = m.get("file_name")
+            stored_name = sanitize_stored_name(str(m.get("stored_name") or "")) or None
+            file_mime = m.get("file_mime")
+            file_size = int(m.get("file_size") or 0)
+            pinned = 1 if m.get("pinned") else 0
+            created_at = str(m.get("created_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+
+            sig = (sender, content, file_name or "", stored_name or "", file_size, created_at)
+            if sig in existing:
+                skipped += 1
+                continue
+            conn.execute(
+                """
+                INSERT INTO messages (sender, sender_ip, content, file_name, stored_name, file_mime, file_size, pinned, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (sender, sender_ip, content, file_name, stored_name, file_mime, file_size, pinned, created_at),
+            )
+            existing.add(sig)
+            imported += 1
+
+        conn.commit()
+        conn.close()
+
+    return {"imported": imported, "skipped": skipped, "files": saved_files}
+
+
+def get_active_handoff():
+    global HANDOFF_TARGET
+    with STATE_LOCK:
+        if not HANDOFF_TARGET:
+            return None
+        if time.time() - HANDOFF_TARGET.get("at", 0) > HANDOFF_TTL_SEC:
+            HANDOFF_TARGET = None
+            return None
+        return dict(HANDOFF_TARGET)
+
+
+def set_active_handoff(url: str, host: str = "") -> dict:
+    global HANDOFF_TARGET
+    info = {"url": url, "host": host, "at": time.time()}
+    with STATE_LOCK:
+        HANDOFF_TARGET = info
+    return dict(info)
+
+
+def build_beacon_packet() -> bytes:
+    ip = detect_lan_ip()
+    pkt = {
+        "service": "lan-paste-board",
+        "type": "beacon",
+        "host": HOSTNAME,
+        "platform": HOST_PLATFORM,
+        "ip": ip,
+        "port": PORT,
+        "ts": int(time.time()),
+    }
+    return json.dumps(pkt, ensure_ascii=False).encode("utf-8")
+
+
+def record_peer(pkt: dict, src_ip: str):
+    if pkt.get("service") != "lan-paste-board" or pkt.get("type") != "beacon":
+        return
+    ip = str(pkt.get("ip") or src_ip).strip()
+    if not ip or ip.startswith(("127.", "169.254.", "198.18.", "198.19.")):
+        ip = src_ip
+    if not ip or ip.startswith("127."):
+        return
+    try:
+        port = int(pkt.get("port") or 8765)
+    except Exception:
+        port = 8765
+    key = f"{ip}:{port}"
+    with STATE_LOCK:
+        DISCOVERED_PEERS[key] = {
+            "host": str(pkt.get("host") or ip)[:64],
+            "platform": str(pkt.get("platform") or "Host")[:16],
+            "ip": ip,
+            "port": port,
+            "url": f"http://{ip}:{port}/",
+            "last_seen": time.time(),
+        }
+
+
+def get_discovered_peers() -> list:
+    now = time.time()
+    self_ip = detect_lan_ip()
+    peers = []
+    with STATE_LOCK:
+        stale = [k for k, v in DISCOVERED_PEERS.items() if now - v.get("last_seen", 0) > PEER_TTL_SEC]
+        for k in stale:
+            DISCOVERED_PEERS.pop(k, None)
+        for v in DISCOVERED_PEERS.values():
+            item = dict(v)
+            item["is_self"] = (item["ip"] == self_ip and item["port"] == PORT)
+            item.pop("last_seen", None)
+            peers.append(item)
+
+    if HOST == "0.0.0.0" and self_ip != "127.0.0.1" and not any(p["is_self"] for p in peers):
+        peers.insert(
+            0,
+            {
+                "host": HOSTNAME,
+                "platform": HOST_PLATFORM,
+                "ip": self_ip,
+                "port": PORT,
+                "url": f"http://{self_ip}:{PORT}/",
+                "is_self": True,
+            },
+        )
+    peers.sort(key=lambda x: (not x["is_self"], x["host"].lower(), x["ip"]))
+    return peers
+
+
+def _broadcast_targets(lan_ip: str) -> list:
+    targets = ["255.255.255.255"]
+    parts = lan_ip.split(".")
+    if len(parts) == 4 and lan_ip != "127.0.0.1":
+        targets.append(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
+    return targets
+
+
+def start_udp_discovery_threads():
+    if HOST != "0.0.0.0":
+        return
+
+    def listener():
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                except OSError:
+                    pass
+            sock.bind(("", DISCOVERY_PORT))
+            sock.settimeout(2.0)
+            while True:
+                try:
+                    data, addr = sock.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    pkt = json.loads(data.decode("utf-8", errors="ignore"))
+                except Exception:
+                    continue
+                if not isinstance(pkt, dict) or pkt.get("service") != "lan-paste-board":
+                    continue
+                if pkt.get("type") == "discover":
+                    try:
+                        sock.sendto(build_beacon_packet(), addr)
+                    except OSError:
+                        pass
+                elif pkt.get("type") == "beacon":
+                    record_peer(pkt, addr[0])
+        except OSError as e:
+            print(f"[DISCOVERY] listener skipped: {e}", flush=True)
+        finally:
+            if sock:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+    def broadcaster():
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            while True:
+                pkt = build_beacon_packet()
+                for dst in _broadcast_targets(detect_lan_ip()):
+                    try:
+                        sock.sendto(pkt, (dst, DISCOVERY_PORT))
+                    except OSError:
+                        pass
+                time.sleep(3.0)
+        except OSError:
+            pass
+        finally:
+            if sock:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+    threading.Thread(target=listener, daemon=True, name="udp-discovery-listen").start()
+    threading.Thread(target=broadcaster, daemon=True, name="udp-discovery-beacon").start()
+
+
+def discover_lan_peers_once(timeout_sec: float = 1.2) -> list:
+    found = {}
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.settimeout(0.2)
+        probe = json.dumps({"service": "lan-paste-board", "type": "discover"}).encode("utf-8")
+        for dst in _broadcast_targets(detect_lan_ip()):
+            try:
+                sock.sendto(probe, (dst, DISCOVERY_PORT))
+            except OSError:
+                pass
+        deadline = time.time() + timeout_sec
+        while time.time() < deadline:
+            try:
+                data, addr = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                pkt = json.loads(data.decode("utf-8", errors="ignore"))
+            except Exception:
+                continue
+            if isinstance(pkt, dict) and pkt.get("service") == "lan-paste-board" and pkt.get("type") == "beacon":
+                ip = str(pkt.get("ip") or addr[0])
+                port = int(pkt.get("port") or 8765)
+                found[f"{ip}:{port}"] = {
+                    "host": str(pkt.get("host") or ip)[:64],
+                    "platform": str(pkt.get("platform") or "Host")[:16],
+                    "ip": ip,
+                    "port": port,
+                    "url": f"http://{ip}:{port}/",
+                }
+    finally:
+        sock.close()
+    return sorted(found.values(), key=lambda x: (x["host"].lower(), x["ip"]))
+
+
+def sync_from_remote_host(source_url: str, key: str = "") -> dict:
+    parsed = urllib.parse.urlparse(source_url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Invalid source URL")
+    qs = urllib.parse.parse_qs(parsed.query)
+    token = key.strip() or (qs.get("key") or [""])[0].strip()
+    export_url = f"{parsed.scheme}://{parsed.netloc}/api/export"
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["X-Board-Key"] = token
+    req = urllib.request.Request(export_url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    return import_snapshot(payload)
+
+
+def notify_remote_handoff(source_url: str, new_url: str, key: str = "") -> bool:
+    parsed = urllib.parse.urlparse(source_url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    qs = urllib.parse.parse_qs(parsed.query)
+    token = key.strip() or (qs.get("key") or [""])[0].strip()
+    handoff_url = f"{parsed.scheme}://{parsed.netloc}/api/handoff"
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Board-Key"] = token
+    body = json.dumps({"url": new_url, "host": HOSTNAME, "platform": HOST_PLATFORM}).encode("utf-8")
+    req = urllib.request.Request(handoff_url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 class PasteBoardHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -285,7 +684,6 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _check_board_auth(self, parsed_url) -> bool:
-        # Check header X-Board-Key, Bearer token, or query ?key=
         key = self.headers.get("X-Board-Key", "").strip()
         if not key:
             auth = self.headers.get("Authorization", "")
@@ -362,7 +760,8 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "service": "lan-paste-board",
                     "host": HOSTNAME,
-                    "lan_ip": LAN_IP,
+                    "platform": HOST_PLATFORM,
+                    "lan_ip": detect_lan_ip(),
                     "port": PORT,
                     "bind_host": HOST,
                 },
@@ -384,6 +783,9 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
             payload = {
                 "ip": ip,
                 "device": infer_device_label(ip),
+                "host_name": HOSTNAME,
+                "host_platform": HOST_PLATFORM,
+                "is_local_host": ip in ("127.0.0.1", "::1"),
                 "lan_ip": host_ip,
                 "port": PORT,
                 "auth_ok": auth_ok,
@@ -392,7 +794,38 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
                 origin = f"http://{host_ip}:{PORT}"
                 payload["windows_url"] = f"{origin}/?{urllib.parse.urlencode({'key': PASSCODE})}"
                 payload["mcp_url"] = f"{origin}/mcp"
+                handoff = get_active_handoff()
+                if handoff:
+                    payload["handoff"] = handoff
             self._send_json(200, payload)
+            return
+
+        if path == "/api/peers":
+            if not self._check_board_auth(parsed):
+                self._send_json(401, {"error": "invalid_passcode"})
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            if (qs.get("refresh") or ["0"])[0] == "1":
+                for peer in discover_lan_peers_once(0.7):
+                    record_peer(
+                        {
+                            "service": "lan-paste-board",
+                            "type": "beacon",
+                            "host": peer["host"],
+                            "platform": peer["platform"],
+                            "ip": peer["ip"],
+                            "port": peer["port"],
+                        },
+                        peer["ip"],
+                    )
+            self._send_json(200, {"peers": get_discovered_peers()})
+            return
+
+        if path == "/api/export":
+            if not self._check_board_auth(parsed):
+                self._send_json(401, {"error": "invalid_passcode"})
+                return
+            self._send_json(200, export_snapshot())
             return
 
         if path == "/api/messages":
@@ -403,15 +836,19 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
             since_id = int((qs.get("since_id") or ["0"])[0] or "0")
             q = (qs.get("q") or [""])[0].strip()
             msgs = list_messages(since_id=since_id, query=q)
-            self._send_json(200, {"messages": msgs, "server_time": int(time.time())})
+            resp = {"messages": msgs, "server_time": int(time.time())}
+            handoff = get_active_handoff()
+            if handoff:
+                resp["handoff"] = handoff
+            self._send_json(200, resp)
             return
 
         if path.startswith("/api/files/"):
             if not self._check_board_auth(parsed):
                 self._send_json(401, {"error": "invalid_passcode"})
                 return
-            stored = urllib.parse.unquote(path[len("/api/files/") :])
-            if "/" in stored or "\\" in stored or ".." in stored:
+            stored = sanitize_stored_name(urllib.parse.unquote(path[len("/api/files/") :]))
+            if not stored:
                 self._send_json(400, {"error": "invalid filename"})
                 return
             fpath = UPLOAD_DIR / stored
@@ -494,6 +931,44 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
             self._send_json(201, {"message": msg})
             return
 
+        if path == "/api/import":
+            try:
+                raw = self._read_body(MAX_IMPORT_BYTES)
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except Exception as e:
+                self._send_json(400, {"error": str(e)})
+                return
+            result = import_snapshot(body)
+            self._send_json(200, result)
+            return
+
+        if path == "/api/handoff":
+            try:
+                raw = self._read_body(16 * 1024)
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except Exception as e:
+                self._send_json(400, {"error": str(e)})
+                return
+            target_url = str(body.get("url") or "").strip()
+            t_parsed = urllib.parse.urlparse(target_url)
+            if t_parsed.scheme not in ("http", "https") or not t_parsed.netloc:
+                self._send_json(400, {"error": "invalid target url"})
+                return
+            host_label = str(body.get("host") or t_parsed.hostname or "")[:64]
+            info = set_active_handoff(target_url, host_label)
+            self._send_json(200, {"ok": True, "handoff": info})
+            return
+
+        if path == "/api/shutdown":
+            # Only allow loopback local client to gracefully stop local host server
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                self._send_json(403, {"error": "loopback only"})
+                return
+            self._send_json(200, {"ok": True, "stopping": True})
+            if SERVER_INSTANCE is not None:
+                threading.Thread(target=SERVER_INSTANCE.shutdown, daemon=True).start()
+            return
+
         if path == "/api/clear":
             try:
                 raw = self._read_body(16 * 1024)
@@ -574,7 +1049,7 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
                     "result": {
                         "protocolVersion": version,
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "lan-paste-board", "version": "0.2.0"},
+                        "serverInfo": {"name": "lan-paste-board", "version": "0.3.0"},
                     },
                 },
                 extra_headers={"Mcp-Session-Id": MCP_SESSION_ID},
@@ -597,12 +1072,12 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
                         "tools": [
                             {
                                 "name": "ping_mac",
-                                "description": "Verify connectivity from Windows Codex to Mac MCP endpoint.",
+                                "description": "Verify connectivity to the active I’s hole host MCP endpoint.",
                                 "inputSchema": {"type": "object", "properties": {}},
                             },
                             {
                                 "name": "read_board",
-                                "description": "Read recent messages from the LAN Paste Board.",
+                                "description": "Read recent messages from I’s hole.",
                                 "inputSchema": {
                                     "type": "object",
                                     "properties": {
@@ -612,7 +1087,7 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
                             },
                             {
                                 "name": "post_board",
-                                "description": "Post a text message onto the LAN Paste Board.",
+                                "description": "Post a text message onto I’s hole.",
                                 "inputSchema": {
                                     "type": "object",
                                     "properties": {
@@ -634,7 +1109,7 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
             args = params.get("arguments") or {}
 
             if name == "ping_mac":
-                text = f"pong from Mac ({LAN_IP}:{PORT})! Authorization header received: {'yes' if auth != '<none>' else 'no'}"
+                text = f"pong from {HOST_PLATFORM} ({detect_lan_ip()}:{PORT})! Authorization header received: {'yes' if auth != '<none>' else 'no'}"
             elif name == "read_board":
                 lim = min(max(int(args.get("limit", 10)), 1), 50)
                 msgs = list_messages(limit=lim)
@@ -671,17 +1146,60 @@ class PasteBoardHandler(BaseHTTPRequestHandler):
         )
 
 
+def run_cli_helpers(argv: list) -> bool:
+    if not argv:
+        return False
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--discover", action="store_true")
+    parser.add_argument("--timeout", type=float, default=1.2)
+    parser.add_argument("--sync-from", dest="sync_from", default="")
+    parser.add_argument("--key", default="")
+    parser.add_argument("--handoff-to", dest="handoff_to", default="")
+    args, _ = parser.parse_known_args(argv)
+
+    if args.discover:
+        peers = discover_lan_peers_once(args.timeout)
+        print(json.dumps({"peers": peers}, ensure_ascii=False))
+        return True
+
+    if args.sync_from:
+        result = sync_from_remote_host(args.sync_from, args.key)
+        if args.handoff_to:
+            result["handoff_notified"] = notify_remote_handoff(args.sync_from, args.handoff_to, args.key)
+        print(json.dumps(result, ensure_ascii=False))
+        return True
+
+    if args.handoff_to:
+        # Notify only (used after local host starts)
+        src = os.environ.get("PASTE_BOARD_HANDOFF_SOURCE", "")
+        ok = notify_remote_handoff(src, args.handoff_to, args.key) if src else False
+        print(json.dumps({"handoff_notified": ok}, ensure_ascii=False))
+        return True
+
+    return False
+
+
 def main():
+    global SERVER_INSTANCE
+    if run_cli_helpers(sys.argv[1:]):
+        return
     init_db()
+    start_udp_discovery_threads()
     server = ThreadingHTTPServer((HOST, PORT), PasteBoardHandler)
+    SERVER_INSTANCE = server
+    lan_ip = detect_lan_ip()
     print("=" * 60, flush=True)
     print("  I’s hole is running.", flush=True)
     print(f"  Mac URL:     http://127.0.0.1:{PORT}/?key={PASSCODE}", flush=True)
-    print(f"  Windows URL: http://{LAN_IP}:{PORT}/?key={PASSCODE}", flush=True)
-    print(f"  MCP URL:     http://{LAN_IP}:{PORT}/mcp", flush=True)
+    print(f"  Windows URL: http://{lan_ip}:{PORT}/?key={PASSCODE}", flush=True)
+    print(f"  MCP URL:     http://{lan_ip}:{PORT}/mcp", flush=True)
     print(f"  Passcode:    {PASSCODE}", flush=True)
+    print(f"  Discovery:   UDP :{DISCOVERY_PORT}", flush=True)
     print("=" * 60, flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

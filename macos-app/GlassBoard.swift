@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var boardNavigation: WKNavigation?
     private var retry: DispatchWorkItem?
 
+    private var isHostMode = false
+    private var isTakingOver = false
     private var isDetached = false
     private var isAlwaysOnTop = false
     private var savedDetachedFrame: NSRect?
@@ -35,16 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         setupEditMenu()
         setupStatusBar()
         setupPanel()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self else { return }
-            if let setting = UserDefaults.standard.string(forKey: self.connectionPreference) {
-                self.applyConnection(setting)
-            } else if !self.readPasscode().isEmpty {
-                self.applyConnection("host")
-            } else {
-                self.menuConnectionSettings()
-            }
-            if self.boardURL != nil { self.showAttached() }
+        if let saved = UserDefaults.standard.string(forKey: connectionPreference), !saved.isEmpty {
+            applyConnection(saved)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.showAttached() }
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.menuConnectionSettings() }
         }
     }
 
@@ -78,20 +75,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         NSApp.mainMenu = mainMenu
     }
 
-    private func isBackendAlive() -> Bool {
-        guard let url = URL(string: "http://127.0.0.1:8765/health") else { return false }
+    private func fetchLocalHealth() -> [String: Any]? {
+        guard let url = URL(string: "http://127.0.0.1:8765/health") else { return nil }
         let sem = DispatchSemaphore(value: 0)
-        var ok = false
+        var result: [String: Any]?
         var req = URLRequest(url: url)
         req.timeoutInterval = 0.6
-        URLSession.shared.dataTask(with: req) { _, resp, _ in
-            if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
-                ok = true
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               json["ok"] as? Bool == true,
+               json["service"] as? String == "lan-paste-board" {
+                result = json
             }
             sem.signal()
         }.resume()
         _ = sem.wait(timeout: .now() + 0.8)
-        return ok
+        return result
+    }
+
+    private func isBackendAlive() -> Bool {
+        guard let health = fetchLocalHealth() else { return false }
+        let bindHost = health["bind_host"] as? String ?? "0.0.0.0"
+        return bindHost == "0.0.0.0"
+    }
+
+    private func stopLocalBackend() {
+        if let proc = backendProcess, proc.isRunning {
+            proc.terminate()
+        }
+        backendProcess = nil
+        // Also gracefully stop an externally launched local server.py if running on 127.0.0.1:8765
+        guard fetchLocalHealth() != nil,
+              let url = URL(string: "http://127.0.0.1:8765/api/shutdown") else { return }
+        let key = readPasscode()
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 1.0
+        if !key.isEmpty {
+            req.setValue(key, forHTTPHeaderField: "X-Board-Key")
+        }
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
+        _ = sem.wait(timeout: .now() + 1.2)
     }
 
     private func ensureBackendRunning() {
@@ -112,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         do {
             try proc.run()
             backendProcess = proc
-            for _ in 0..<15 {
+            for _ in 0..<20 {
                 if isBackendAlive() { break }
                 Thread.sleep(forTimeInterval: 0.12)
             }
@@ -129,6 +156,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             return ""
         }
         return code
+    }
+
+    private func fetchLocalShareURL() -> String? {
+        let key = readPasscode()
+        var parts = URLComponents(string: "http://127.0.0.1:8765/api/whoami")!
+        if !key.isEmpty { parts.queryItems = [URLQueryItem(name: "key", value: key)] }
+        guard let url = parts.url else { return nil }
+        let sem = DispatchSemaphore(value: 0)
+        var shareURL: String?
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.5
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let lanIP = json["lan_ip"] as? String, lanIP != "127.0.0.1",
+               let winURL = json["windows_url"] as? String, !winURL.isEmpty {
+                shareURL = winURL
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 1.8)
+        return shareURL
+    }
+
+    private func runServerHelper(_ args: [String], extraEnv: [String: String] = [:]) -> String? {
+        let serverScript = projectDir.appendingPathComponent("server.py")
+        guard FileManager.default.fileExists(atPath: serverScript.path) else { return nil }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = [serverScript.path] + args
+        proc.currentDirectoryURL = projectDir
+        var env = ProcessInfo.processInfo.environment
+        for (k, v) in extraEnv { env[k] = v }
+        proc.environment = env
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
+
+    private func discoverLanPeers() -> [[String: Any]] {
+        guard let out = runServerHelper(["--discover", "--timeout", "1.0"]),
+              let data = out.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let peers = json["peers"] as? [[String: Any]] else {
+            return []
+        }
+        return peers
     }
 
     private func makeRingStatusImage() -> NSImage {
@@ -210,19 +293,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             rootContainer.addSubview(visual)
         }
 
-        // Subtle refractive rim border
-        let borderOverlay = NSView(frame: frame)
-        borderOverlay.autoresizingMask = [.width, .height]
-        borderOverlay.wantsLayer = true
-        borderOverlay.layer?.cornerRadius = 26
-        borderOverlay.layer?.borderWidth = 1
-        borderOverlay.layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
-        rootContainer.addSubview(borderOverlay)
-        // Make borderOverlay non-interactive so clicks pass through
-        borderOverlay.removeFromSuperview()
         rootContainer.layer?.borderWidth = 1
         rootContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
-
         panel.contentView = rootContainer
     }
 
@@ -236,21 +308,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return parts.url
     }
 
-    private func applyConnection(_ setting: String) {
+    private func applyConnection(_ setting: String, stopOldLocal: Bool = true) {
         if setting == "host" {
             ensureBackendRunning()
             var parts = URLComponents(string: "http://127.0.0.1:8765/")!
             let key = readPasscode()
             if !key.isEmpty { parts.queryItems = [URLQueryItem(name: "key", value: key)] }
             boardURL = parts.url
+            isHostMode = true
         } else {
             guard let url = parseAddress(setting) else { return }
-            if let process = backendProcess, process.isRunning { process.terminate() }
-            backendProcess = nil
+            if stopOldLocal {
+                stopLocalBackend()
+            }
             boardURL = url
+            isHostMode = false
         }
         UserDefaults.standard.set(setting, forKey: connectionPreference)
         loadBoardURL()
+    }
+
+    private func takeoverHost(sourceUrl: String?, sourceKey: String?) {
+        if isTakingOver { return }
+        isTakingOver = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            // 1. Sync messages & attachments from current remote host if reachable
+            if let src = sourceUrl, !src.isEmpty,
+               let parsed = URL(string: src),
+               parsed.host != "127.0.0.1", parsed.host != "localhost" {
+                var args = ["--sync-from", src]
+                if let k = sourceKey, !k.isEmpty { args += ["--key", k] }
+                _ = self.runServerHelper(args)
+            }
+            // 2. Start local host server
+            self.ensureBackendRunning()
+            // 3. Notify old host so all other clients & browsers auto-follow to this Mac
+            if let src = sourceUrl, !src.isEmpty,
+               let parsed = URL(string: src),
+               parsed.host != "127.0.0.1", parsed.host != "localhost",
+               let newShareURL = self.fetchLocalShareURL() {
+                var args = ["--handoff-to", newShareURL]
+                if let k = sourceKey, !k.isEmpty { args += ["--key", k] }
+                _ = self.runServerHelper(args, extraEnv: ["PASTE_BOARD_HANDOFF_SOURCE": src])
+            }
+            DispatchQueue.main.async {
+                self.isTakingOver = false
+                self.applyConnection("host", stopOldLocal: false)
+                if self.boardURL != nil {
+                    self.isDetached ? self.showDetached() : self.showAttached()
+                }
+            }
+        }
     }
 
     private func loadBoardURL() {
@@ -266,8 +375,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         guard let navigation, navigation === boardNavigation else { return }
         boardNavigation = nil
         webView.loadHTMLString("""
-            <!doctype html><meta charset="utf-8"><style>body{font:16px system-ui;padding:32px;color:CanvasText;background:Canvas;color-scheme:light dark}</style>
-            <p>主机暂时离线，正在自动重连。</p><p>可从菜单栏的圆环图标打开连接设置。</p>
+            <!doctype html><meta charset="utf-8"><style>body{font:15px -apple-system,sans-serif;padding:32px;color:CanvasText;background:Canvas;color-scheme:light dark}</style>
+            <p>主机暂时离线，正在自动重连。</p><p>可从菜单栏圆环图标打开「连接设置…」切换主机。</p>
             """, baseURL: nil)
         let work = DispatchWorkItem { [weak self] in self?.loadBoardURL() }
         retry = work
@@ -283,7 +392,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     }
 
     private func syncNativeStateToJS() {
-        let js = "window.setNativeState && window.setNativeState({detached: \(isDetached ? "true" : "false"), alwaysOnTop: \(isAlwaysOnTop ? "true" : "false")});"
+        let role = isHostMode ? "host" : "client"
+        let js = "window.setNativeState && window.setNativeState({detached: \(isDetached ? "true" : "false"), alwaysOnTop: \(isAlwaysOnTop ? "true" : "false"), role: \"\(role)\"});"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -327,7 +437,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             action: #selector(menuOpenBrowser),
             keyEquivalent: ""
         )
-        let connectionItem = NSMenuItem(title: "连接设置…", action: #selector(menuConnectionSettings), keyEquivalent: "")
+        let connectionItem = NSMenuItem(
+            title: isHostMode ? "连接设置…（当前：主机）" : "连接设置…（当前：客户端）",
+            action: #selector(menuConnectionSettings),
+            keyEquivalent: ""
+        )
         let quitItem = NSMenuItem(
             title: "退出 I’s hole",
             action: #selector(NSApplication.terminate(_:)),
@@ -368,23 +482,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         NSApp.activate(ignoringOtherApps: true)
         let settings = NSAlert()
         settings.messageText = "连接设置"
-        settings.informativeText = "由一台电脑保存共享内容，其他电脑填写它分享的连接地址。"
-        settings.addButton(withTitle: "作为主机")
+        settings.informativeText = isHostMode
+            ? "当前本机作为主机运行。切为连接主机后将停止本机服务。"
+            : "选「作为主机」会自动同步当前主机记录并通知其他设备自动切换。"
+        settings.addButton(withTitle: isHostMode ? "保持为主机" : "接管为主机")
         settings.addButton(withTitle: "连接主机")
         settings.addButton(withTitle: "取消")
         switch settings.runModal() {
         case .alertFirstButtonReturn:
-            applyConnection("host")
+            if !isHostMode, let current = boardURL {
+                let comps = URLComponents(url: current, resolvingAgainstBaseURL: false)
+                let key = comps?.queryItems?.first(where: { $0.name == "key" })?.value
+                takeoverHost(sourceUrl: current.absoluteString, sourceKey: key)
+                return
+            } else {
+                applyConnection("host", stopOldLocal: false)
+            }
         case .alertSecondButtonReturn:
+            let peers = discoverLanPeers()
             let join = NSAlert()
             join.messageText = "连接主机"
-            join.informativeText = "粘贴主机分享的连接地址。"
+            if !peers.isEmpty {
+                let summary = peers.prefix(3).compactMap { p -> String? in
+                    guard let host = p["host"] as? String, let ip = p["ip"] as? String else { return nil }
+                    let plat = p["platform"] as? String ?? "Host"
+                    return "\(plat) · \(host) (\(ip))"
+                }.joined(separator: "\n")
+                join.informativeText = "已发现局域网主机（可直接连接或粘贴含口令链接）：\n\(summary)"
+            } else {
+                join.informativeText = "粘贴主机分享的完整连接地址，或填写局域网 IP。"
+            }
             join.addButton(withTitle: "连接")
             join.addButton(withTitle: "取消")
             let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
             field.placeholderString = "192.168.1.20:8765"
             if let current = UserDefaults.standard.string(forKey: connectionPreference), current != "host" {
                 field.stringValue = current
+            } else if let firstURL = peers.first?["url"] as? String {
+                field.stringValue = firstURL
             }
             join.accessoryView = field
             join.window.initialFirstResponder = field
@@ -515,7 +650,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             toggleFloat()
         case "startDrag":
             if !isDetached {
-                // Dragging from top bar smoothly detaches into a free floating window
                 isDetached = true
                 panel.level = isAlwaysOnTop ? .floating : .normal
                 syncNativeStateToJS()
@@ -529,6 +663,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 pb.clearContents()
                 pb.setString(text, forType: .string)
             }
+        case "openSettings":
+            menuConnectionSettings()
+        case "switchHost":
+            if let target = body["url"] as? String, let parsed = parseAddress(target) {
+                applyConnection(parsed.absoluteString)
+            }
+        case "takeoverHost":
+            let srcUrl = body["sourceUrl"] as? String ?? boardURL.absoluteString
+            let srcKey = body["sourceKey"] as? String
+            takeoverHost(sourceUrl: srcUrl, sourceKey: srcKey)
         default:
             break
         }

@@ -189,23 +189,94 @@
     }
     .drag-spacer:active { cursor: grabbing; }
 
-    /* Live pulse dot */
+    /* Live connection status & refresh pill */
+    .sync-pill {
+      position: relative;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: 1px solid var(--glass-border);
+      background: var(--glass-control);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.14s ease;
+    }
+    .sync-pill:hover {
+      background: var(--glass-control-hover);
+      color: var(--text);
+    }
+    .sync-pill:active { transform: scale(0.95); }
+    .sync-pill.offline { border-color: rgba(255, 69, 58, 0.45); }
+    .sync-pill.has-pending { border-color: rgba(255, 214, 10, 0.5); }
+
     .live-dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       background: var(--text-muted);
       transition: background 0.3s, box-shadow 0.3s;
-      margin-left: 2px;
       flex-shrink: 0;
     }
     .live-dot.online {
       background: var(--mac);
-      box-shadow: 0 0 10px rgba(48, 209, 88, 0.85);
+      box-shadow: 0 0 9px rgba(48, 209, 88, 0.85);
+    }
+    .live-dot.syncing {
+      background: var(--pin);
+      box-shadow: 0 0 9px rgba(255, 214, 10, 0.85);
+      animation: pulseDot 1s ease-in-out infinite;
     }
     .live-dot.offline {
       background: var(--danger);
-      box-shadow: 0 0 10px rgba(255, 69, 58, 0.75);
+      box-shadow: 0 0 9px rgba(255, 69, 58, 0.85);
+      animation: pulseDot 1.4s ease-in-out infinite;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
+    .sync-ico {
+      width: 13px;
+      height: 13px;
+      transition: transform 0.2s ease;
+    }
+    .sync-pill.spinning .sync-ico {
+      animation: spinIco 0.75s linear infinite;
+      color: var(--text);
+    }
+    @keyframes spinIco {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .sync-badge {
+      display: none;
+      min-width: 15px;
+      height: 15px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: var(--pin);
+      color: #111;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 15px;
+      text-align: center;
+    }
+    .sync-badge.show { display: inline-block; }
+
+    /* Queued / blocked outgoing message card */
+    .card.queued {
+      border-style: dashed;
+      border-color: rgba(255, 214, 10, 0.55);
+      opacity: 0.88;
+    }
+    .queued-tag {
+      color: var(--pin);
+      font-size: 10.5px;
+      font-weight: 500;
     }
 
     /* Segmented liquid glass device switcher */
@@ -868,7 +939,14 @@
       <!-- Minimal Glass Header Banner -->
       <header class="topbar" id="topbar">
         <div class="topbar-left">
-          <span class="live-dot" id="liveDot" title="状态"></span>
+          <button class="sync-pill" id="syncBtn" title="连接状态 · 点击刷新并同步消息" aria-label="刷新并同步消息">
+            <span class="live-dot" id="liveDot"></span>
+            <svg class="ico sync-ico" viewBox="0 0 24 24">
+              <path d="M21 12a9 9 0 11-2.64-6.36"/>
+              <path d="M21 3v6h-6"/>
+            </svg>
+            <span class="sync-badge" id="syncBadge"></span>
+          </button>
           <div class="seg-pill" title="发送身份">
             <button class="seg-btn" data-device="Mac" title="Mac">
               <svg class="ico" viewBox="0 0 24 24">
@@ -1059,22 +1137,29 @@
 
     const STORAGE_KEY = "glassboard_key";
     const STORAGE_SENDER = "glassboard_sender";
+    const STORAGE_OUTBOX = "glassboard_outbox";
 
     let boardKey = "";
     let sender = "Mac";
     let allMessages = [];
+    let pendingOutbox = [];
     let lastId = 0;
     let searchQuery = "";
     let pinOnly = false;
     let pollTimer = null;
     let refreshing = false;
+    let flushingOutbox = false;
     let connectionReady = false;
+    let connState = "syncing";
+    let lastPingMs = null;
     let winUrl = "";
     let mcpUrl = "";
     let nativeRole = "";
     let currentHostInfo = null;
     let handledHandoffAt = 0;
 
+    const syncBtn = document.getElementById("syncBtn");
+    const syncBadge = document.getElementById("syncBadge");
     const liveDot = document.getElementById("liveDot");
     const feed = document.getElementById("feed");
     const inputText = document.getElementById("inputText");
@@ -1112,6 +1197,61 @@
     const SVG_MAC = '<svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>';
     const SVG_WIN = '<svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.2"/></svg>';
     const SVG_CHEVRON = '<svg class="ico" style="width:12px;height:12px" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
+    const SVG_RETRY = '<svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+
+    function loadOutbox() {
+      try {
+        const raw = localStorage.getItem(STORAGE_OUTBOX);
+        const arr = raw ? JSON.parse(raw) : [];
+        pendingOutbox = Array.isArray(arr) ? arr.filter(x => x && typeof x.content === "string") : [];
+      } catch (_) {
+        pendingOutbox = [];
+      }
+      updateSyncUI();
+    }
+
+    function saveOutbox() {
+      try {
+        localStorage.setItem(STORAGE_OUTBOX, JSON.stringify(pendingOutbox));
+      } catch (_) {}
+      updateSyncUI();
+    }
+
+    function setConnState(state, pingMs = undefined) {
+      connState = state;
+      if (pingMs !== undefined) lastPingMs = pingMs;
+      updateSyncUI();
+    }
+
+    function updateSyncUI() {
+      const count = pendingOutbox.length;
+      liveDot.className = `live-dot ${connState}`;
+      syncBtn.classList.toggle("offline", connState === "offline");
+      syncBtn.classList.toggle("has-pending", count > 0);
+      syncBadge.textContent = count > 0 ? String(count) : "";
+      syncBadge.classList.toggle("show", count > 0);
+
+      const hostText = currentHostInfo
+        ? `${currentHostInfo.host_platform || currentHostInfo.host_name || "Host"} (${currentHostInfo.lan_ip || ""})`
+        : "主机";
+      const pingText = lastPingMs !== null && connState === "online" ? ` · ${lastPingMs}ms` : "";
+      const stateText = connState === "online" ? `在线 · ${hostText}${pingText}`
+        : connState === "syncing" ? "同步中…" : "连接断开";
+      const pendingText = count > 0 ? ` · ${count} 条待同步` : "";
+      syncBtn.title = `${stateText}${pendingText} · 点击刷新同步`;
+      updateHostRoleUI();
+    }
+
+    async function fetchTimeout(url, options = {}, timeoutMs = 4500) {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const opts = ctrl ? Object.assign({}, options, { signal: ctrl.signal }) : options;
+        return await fetch(url, opts);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
 
     function postNative(action, payload = {}) {
       if (isNativeMac && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeApp) {
@@ -1173,7 +1313,8 @@
       if (currentHostInfo) {
         const label = currentHostInfo.host_platform || currentHostInfo.host_name || "Host";
         const ip = currentHostInfo.lan_ip || "";
-        hostRoleLabel.textContent = isHost ? `本机主机 · ${ip}` : `已连 ${label} · ${ip}`;
+        const ping = lastPingMs !== null && connState === "online" ? ` · ${lastPingMs}ms` : "";
+        hostRoleLabel.textContent = isHost ? `本机主机 · ${ip}${ping}` : `已连 ${label} · ${ip}${ping}`;
       } else {
         hostRoleLabel.textContent = isHost ? "本机主机" : "已连接主机";
       }
@@ -1314,10 +1455,12 @@
     }
 
     async function checkAuth() {
+      const t0 = performance.now();
       try {
-        const res = await fetch("/api/whoami", { headers: authHeaders() });
+        const res = await fetchTimeout("/api/whoami", { headers: authHeaders() }, 4000);
         if (!res.ok) throw new Error("Connection failed");
         const data = await res.json();
+        const pingMs = Math.max(1, Math.round(performance.now() - t0));
         const saved = localStorage.getItem(STORAGE_SENDER);
         sender = saved || (isNativeWin ? "Windows" : isNativeMac ? "Mac" : data.device) || "Mac";
         document.querySelectorAll(".seg-btn").forEach(b => {
@@ -1325,16 +1468,15 @@
         });
         if (!data.auth_ok) {
           connectionReady = false;
-          liveDot.className = "live-dot offline";
+          setConnState("offline", null);
           const wasLocked = lockOverlay.classList.contains("show");
           lockOverlay.classList.add("show");
           if (!wasLocked) setTimeout(() => passcodeInput.focus(), 60);
           return false;
         }
         connectionReady = true;
-        liveDot.className = "live-dot online";
         currentHostInfo = data;
-        updateHostRoleUI();
+        setConnState("online", pingMs);
         winUrl = data.lan_ip === "127.0.0.1" ? "" : (data.windows_url || "");
         mcpUrl = data.mcp_url || "";
         winUrlVal.textContent = winUrl || "等待局域网连接";
@@ -1344,7 +1486,8 @@
         if (data.handoff) handleHandoff(data.handoff);
         return true;
       } catch (_) {
-        liveDot.className = "live-dot offline";
+        connectionReady = false;
+        setConnState("offline", null);
         return false;
       }
     }
@@ -1374,7 +1517,8 @@
       renderPinnedBanner();
 
       const items = pinOnly ? allMessages.filter(m => m.pinned) : allMessages;
-      if (!items.length) {
+      const queuedItems = pinOnly ? [] : pendingOutbox;
+      if (!items.length && !queuedItems.length) {
         feed.innerHTML = `
           <div class="empty-state">
             <div class="empty-orb">
@@ -1483,28 +1627,102 @@
         feed.appendChild(card);
       }
 
+      for (const qm of queuedItems) {
+        const card = document.createElement("div");
+        card.className = "card me queued";
+
+        const head = document.createElement("div");
+        head.className = "card-head";
+
+        const origin = document.createElement("div");
+        origin.className = "card-origin";
+        const isMac = (qm.sender || "").toLowerCase().includes("mac");
+        origin.innerHTML = `<span class="origin-icon ${isMac ? "mac" : "win"}">${isMac ? SVG_MAC : SVG_WIN}</span><span class="queued-tag">待同步</span>`;
+
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+        actions.style.opacity = "1";
+
+        const retryBtn = document.createElement("button");
+        retryBtn.className = "mini-btn";
+        retryBtn.title = "立即重发";
+        retryBtn.innerHTML = SVG_RETRY;
+        retryBtn.onclick = () => manualRefresh();
+        actions.appendChild(retryBtn);
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "mini-btn del";
+        delBtn.title = "取消发送";
+        delBtn.innerHTML = SVG_TRASH;
+        delBtn.onclick = () => {
+          pendingOutbox = pendingOutbox.filter(x => x.localId !== qm.localId);
+          saveOutbox();
+          renderFeed();
+        };
+        actions.appendChild(delBtn);
+
+        head.appendChild(origin);
+        head.appendChild(actions);
+        card.appendChild(head);
+
+        const pre = document.createElement("pre");
+        pre.className = "card-body";
+        pre.textContent = qm.content;
+        card.appendChild(pre);
+
+        feed.appendChild(card);
+      }
+
       if (stick) scrollBottom();
     }
 
+    async function flushOutbox() {
+      if (flushingOutbox || !pendingOutbox.length || !boardKey) return 0;
+      flushingOutbox = true;
+      let sent = 0;
+      try {
+        while (pendingOutbox.length > 0) {
+          const item = pendingOutbox[0];
+          const res = await fetchTimeout("/api/messages", {
+            method: "POST",
+            headers: authHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ content: item.content, sender: item.sender || sender }),
+          }, 5000);
+          if (!res.ok) break;
+          pendingOutbox.shift();
+          sent++;
+          saveOutbox();
+        }
+      } catch (_) {
+        setConnState("offline", null);
+      } finally {
+        flushingOutbox = false;
+        if (sent > 0) renderFeed();
+      }
+      return sent;
+    }
+
     async function fetchMessages(reset = false) {
-      if (!boardKey) return;
+      if (!boardKey) return false;
+      const t0 = performance.now();
       try {
         const p = new URLSearchParams();
         if (searchQuery) p.set("q", searchQuery);
         else if (!reset && lastId > 0) p.set("since_id", String(lastId));
-        const res = await fetch(`/api/messages?${p.toString()}`, { headers: authHeaders() });
+        const res = await fetchTimeout(`/api/messages?${p.toString()}`, { headers: authHeaders() }, 4500);
         if (res.status === 401) {
           connectionReady = false;
-          liveDot.className = "live-dot offline";
+          setConnState("offline", null);
           lockOverlay.classList.add("show");
-          return;
+          return false;
         }
         if (!res.ok) throw new Error("Connection failed");
-        liveDot.className = "live-dot online";
+        const pingMs = Math.max(1, Math.round(performance.now() - t0));
+        setConnState("online", pingMs);
         const data = await res.json();
         if (data.handoff) {
           handleHandoff(data.handoff);
-          return;
+          return true;
         }
         const incoming = data.messages || [];
 
@@ -1528,8 +1746,10 @@
             scrollBottom();
           }
         }
+        return true;
       } catch (_) {
-        liveDot.className = "live-dot offline";
+        setConnState("offline", null);
+        return false;
       }
     }
 
@@ -1544,17 +1764,35 @@
       if (!content.trim()) return;
       sendBtn.disabled = true;
       try {
-        const res = await fetch("/api/messages", {
+        const res = await fetchTimeout("/api/messages", {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ content, sender }),
-        });
+        }, 4500);
         if (res.ok) {
           inputText.value = "";
           autoGrow();
+          await flushOutbox();
           await fetchMessages(false);
           scrollBottom();
+          return;
         }
+        throw new Error("Send failed");
+      } catch (_) {
+        // Queue blocked message locally so nothing is lost and refresh can flush it
+        pendingOutbox.push({
+          localId: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          sender,
+          content,
+          created_at: new Date().toISOString(),
+        });
+        saveOutbox();
+        inputText.value = "";
+        autoGrow();
+        setConnState("offline", null);
+        renderFeed();
+        scrollBottom();
+        showToast("已暂存，连上或点刷新自动补发");
       } finally {
         sendBtn.disabled = false;
         inputText.focus();
@@ -1609,16 +1847,46 @@
       refreshing = true;
       try {
         if (!connectionReady) {
-          if (await checkAuth()) await fetchMessages(true);
-        } else if (!searchQuery) {
-          await fetchMessages(false);
+          if (await checkAuth()) {
+            await flushOutbox();
+            await fetchMessages(true);
+          }
+        } else {
+          if (pendingOutbox.length) await flushOutbox();
+          if (!searchQuery) await fetchMessages(false);
         }
       } finally {
         refreshing = false;
       }
     }
 
+    async function manualRefresh() {
+      syncBtn.classList.add("spinning");
+      setConnState("syncing");
+      refreshing = true;
+      try {
+        const ok = await checkAuth();
+        if (!ok) {
+          const pending = pendingOutbox.length;
+          showToast(pending ? `连接断开 · ${pending} 条待同步` : "连接断开，请检查主机");
+          return;
+        }
+        const flushed = await flushOutbox();
+        const synced = await fetchMessages(true);
+        if (synced) {
+          const ping = lastPingMs !== null ? ` · ${lastPingMs}ms` : "";
+          showToast(flushed > 0 ? `已补发 ${flushed} 条 · 同步完成${ping}` : `已同步 · 在线${ping}`);
+        } else {
+          showToast("同步失败，请稍后重试");
+        }
+      } finally {
+        refreshing = false;
+        setTimeout(() => syncBtn.classList.remove("spinning"), 260);
+      }
+    }
+
     // Bindings
+    syncBtn.onclick = manualRefresh;
     document.querySelectorAll(".seg-btn").forEach(btn => {
       btn.onclick = () => setSender(btn.dataset.device);
     });
@@ -1794,6 +2062,7 @@
 
     (async () => {
       initKey();
+      loadOutbox();
       await refreshConnection();
       startPolling();
     })();

@@ -84,6 +84,7 @@ html.glassboard-window .shell::after {
 html.glassboard-window .card,
 html.glassboard-window .dock,
 html.glassboard-window .seg-pill,
+html.glassboard-window .sync-pill,
 html.glassboard-window .icon-btn {
   box-shadow: inset 0 1px 0 var(--glass-highlight);
 }
